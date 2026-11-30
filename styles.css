@@ -650,8 +650,8 @@ body.theme-dark .modal { box-shadow: 0 16px 40px rgba(0,0,0,0.55); }
   border: 0;
   border-radius: 0;
   box-shadow: none;
-  justify-content: flex-start;
-  padding: 54px 0 22px;
+  justify-content: center;
+  padding: 28px 0;
 }
 body.theme-dark .awake-modal { box-shadow: none; }
 #awakeBackdrop .modal-body {
@@ -684,6 +684,7 @@ body.theme-dark .awake-modal { box-shadow: none; }
   font-weight: 600;
   letter-spacing: -0.03em;
   line-height: 1.25;
+  text-align: center;
 }
 .lead-line {
   position: absolute;
@@ -929,11 +930,8 @@ body.theme-dark .footer-end {
   100% { opacity: 0; transform: scale(0.92); }
 }
 .tour-title {
-  position: absolute;
-  top: 18px;
-  left: 18px;
-  right: 36px;
-  margin: 0;
+  position: static;
+  margin: 0 0 18px;
   font-size: 13px;
   font-weight: 600;
   letter-spacing: -0.02em;
@@ -2422,42 +2420,22 @@ body.theme-dark .file-zone-picked .file-row.error .thumb {
 .dropdown-footer {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 4px;
   padding: 6px 8px;
   border-top: 1px solid var(--divider);
   background: var(--bg-elev);
 }
-.awake-livebar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: 1 0 100%;
-  margin-bottom: 2px;
-}
-.awake-live-open {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  border: 0;
-  background: transparent;
-  border-radius: 6px;
-  padding: 3px 6px;
-  font: inherit;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--fg);
-  cursor: pointer;
-}
-.awake-live-open:hover { background: var(--hover); }
 #awakeBtnTime {
+  display: none;
+  margin-left: 6px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-variant-numeric: tabular-nums;
   font-weight: 600;
   color: var(--green);
 }
+#awakeBtn.awake-live #awakeBtnTime { display: inline; }
 .footer-end {
-  margin-left: auto;
   height: 24px;
   padding: 0 10px;
   border: 1px solid rgba(201, 48, 48, 0.45);
@@ -2468,6 +2446,7 @@ body.theme-dark .file-zone-picked .file-row.error .thumb {
   font-weight: 600;
   border-radius: 6px;
   cursor: pointer;
+  flex: 0 0 auto;
 }
 .footer-end:disabled { opacity: 0.45; cursor: default; }
 #awakeBtn { display: inline-flex; align-items: center; gap: 5px; }

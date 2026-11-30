@@ -63,14 +63,9 @@
 
   <!-- Menu-bar dropdown footer (list mode only) -->
   <footer id="dropdownFooter" class="dropdown-footer hidden">
-    <div class="awake-livebar hidden" id="awakeLivebar">
-      <button class="awake-live-open" type="button" data-act="awake" id="awakeLiveOpen">
-        <span>Awake</span><span id="awakeBtnTime"></span>
-      </button>
-      <button class="footer-end" id="footerEnd" type="button">End</button>
-    </div>
     <button class="footer-btn" data-act="new">＋ New</button>
-    <button class="footer-btn hidden" data-act="awake" id="awakeBtn" title="Keep this Mac awake"><span id="awakeBtnLabel">Awake</span><span class="new-tag" id="awakeNew">NEW</span></button>
+    <button class="footer-btn hidden" data-act="awake" id="awakeBtn" title="Keep this Mac awake"><span id="awakeBtnLabel">Awake</span><span id="awakeBtnTime"></span><span class="new-tag" id="awakeNew">NEW</span></button>
+    <button class="footer-end hidden" id="footerEnd" type="button">End</button>
     <div class="footer-spacer"></div>
     <button class="footer-btn icon-only" data-act="theme" id="themeToggle" title="Toggle dark mode">☾</button>
     <button class="footer-btn icon-only" data-act="settings" title="Settings (⌘,)">⚙</button>
@@ -366,7 +361,7 @@
           <span id="awakeCtaLabel">Keep It Awake</span>
         </button>
       </div>
-      <button id="awakeRemoveBtn" class="awake-quiet hidden" type="button">Remove setup</button>
+      <button id="awakeRemoveBtn" class="awake-quiet hidden" type="button" title="Removes Awake’s saved permission to change sleep. The next session asks for your password again.">Remove setup</button>
     </div>
   </div>
 

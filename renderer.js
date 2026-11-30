@@ -3697,12 +3697,12 @@ function takeAwakeStatus(status) {
 
 function syncAwakeFooter() {
   const btn = $('awakeBtn');
-  const livebar = $('awakeLivebar');
   const status = awakeStatus;
   if (!btn) return;
+  const footerEnd = $('footerEnd');
   if (!status || !status.supported) {
     btn.classList.add('hidden');
-    livebar?.classList.add('hidden');
+    footerEnd?.classList.add('hidden');
     return;
   }
   const sessionOn = status.phase === 'active' || status.phase === 'ending' || status.phase === 'starting';
@@ -3714,10 +3714,10 @@ function syncAwakeFooter() {
       ? formatAwakeLeft(status.remainingSec)
       : (sessionOn ? '…' : '');
   }
-  btn.classList.toggle('hidden', sessionOn);
-  livebar?.classList.toggle('hidden', !sessionOn);
+  btn.classList.remove('hidden');
+  btn.classList.toggle('awake-live', sessionOn);
+  footerEnd?.classList.toggle('hidden', !sessionOn);
   $('awakeNew')?.classList.toggle('is-gone', sessionOn || awakeIntroSeen() >= 2);
-  const footerEnd = $('footerEnd');
   if (footerEnd) footerEnd.disabled = awakeBusy || status.phase === 'ending' || status.phase === 'starting';
   if (status.phase === 'blocked') btn.title = status.message || 'Awake needs attention';
   else if (sessionOn) btn.title = 'Awake session';
