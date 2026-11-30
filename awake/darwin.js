@@ -121,6 +121,20 @@ function pmsetRunning() {
   return result.status === 0;
 }
 
+function adminOsascriptArgs() {
+  // AppleScript has no inline if. A parenthesized if is a syntax error
+  // (osascript -2741) and the password dialog never appears.
+  return [
+    '-e', 'on run argv',
+    '-e', 'set cmd to "/bin/bash " & quoted form of (item 1 of argv)',
+    '-e', 'if (count of argv) > 1 then',
+    '-e', 'set cmd to cmd & " " & quoted form of (item 2 of argv)',
+    '-e', 'end if',
+    '-e', 'do shell script cmd with administrator privileges',
+    '-e', 'end run',
+  ];
+}
+
 function osascriptMessage(result) {
   const text = `${result.stderr || ''}\n${result.stdout || ''}`;
   if (/User canceled|\(-128\)/i.test(text)) return 'Setup was canceled.';
@@ -158,9 +172,7 @@ function createDarwinAdapters({
     const args = text == null ? [script] : [script, payload];
     try {
       return await runCommand('/usr/bin/osascript', [
-        '-e', 'on run argv',
-        '-e', 'do shell script "/bin/bash " & quoted form of (item 1 of argv) & (if (count of argv) > 1 then " " & quoted form of (item 2 of argv) else "") with administrator privileges',
-        '-e', 'end run',
+        ...adminOsascriptArgs(),
         ...args,
       ], { timeoutMs: 180000, termGraceMs: 2000 });
     } finally {
@@ -316,4 +328,5 @@ module.exports = {
   createProductionService,
   run,
   osascriptMessage,
+  adminOsascriptArgs,
 };

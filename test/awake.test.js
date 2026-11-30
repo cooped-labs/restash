@@ -23,7 +23,7 @@ const {
   owesSleep,
 } = require('../awake/decide');
 const { renderSudoers, SUDOERS_PATH } = require('../awake/sudoers');
-const { renderLaunchAgent, sleepInvocation, createDarwinAdapters } = require('../awake/darwin');
+const { renderLaunchAgent, sleepInvocation, createDarwinAdapters, adminOsascriptArgs } = require('../awake/darwin');
 const { createAwakeService } = require('../awake/service');
 const { readState, readSession, writeState, writeSession } = require('../awake/journal');
 const { parseAwakeArgv, queryRunningApp } = require('../awake/cli');
@@ -150,6 +150,11 @@ test('sudoers rule is only the two disablesleep commands', () => {
   const off = sleepInvocation(false)[1];
   assert.equal(off[off.length - 1], '0');
   assert.equal(args.includes('-n'), true);
+  const prompt = adminOsascriptArgs().filter((_, i) => i % 2 === 1).join('\n');
+  assert.equal(prompt.includes('(if'), false);
+  assert.match(prompt, /if \(count of argv\) > 1 then/);
+  assert.match(prompt, /end if/);
+  assert.match(prompt, /with administrator privileges/);
 });
 
 test('launch agent plist points at the helper and escapes paths', () => {
