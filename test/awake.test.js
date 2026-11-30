@@ -209,6 +209,22 @@ test('start writes the journal before pmset and only stays active after read-bac
   assert.equal(readState(dir).value.sleepDisabledByUs, true);
 });
 
+test('the countdown starts when sleep is confirmed, not during the settle', async () => {
+  const dir = tempDir();
+  let t = 1_700_000_000_000;
+  const { service } = makeService(dir, {
+    now: () => t,
+    settleMs: 5000,
+    sleep: async () => { t += 5000; },
+  });
+  await service.init();
+  const started = await service.startSession(3600);
+  assert.equal(started.ok, true, started.message);
+  assert.equal(service.getStatus().remainingSec, 3600);
+  assert.equal(readSession(dir).value.startedAt, Math.floor(t / 1000));
+  assert.equal(readSession(dir).value.endsAt, Math.floor(t / 1000) + 3600);
+});
+
 test('a bit that reads back off is undone and the session does not start', async () => {
   const dir = tempDir();
   const { service, calls } = makeService(dir, {

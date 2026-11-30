@@ -3652,7 +3652,7 @@ const AWAKE_RETURN_MS = 6500;
 const AWAKE_TOUR = [
   { id: 'time', cap: 'Pick a time', ms: 2500 },
   { id: 'tap', cap: 'Tap Keep It Awake', ms: 2500 },
-  { id: 'lid', cap: 'Close the lid', ms: 2400 },
+  { id: 'lid', cap: 'Close the screen', ms: 2400 },
   { id: 'bot', cap: 'Agents keep working', ms: 2700 },
 ];
 

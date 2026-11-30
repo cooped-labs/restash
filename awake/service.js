@@ -356,6 +356,13 @@ function createAwakeService(deps) {
         return { ok: false, allowQuit: released.allowQuit, code: 'readback', message, line: message };
       }
 
+      // The sheet stays dimmed through this read-back. Stamp the clock now so
+      // the full chosen duration is still left when the dim clears.
+      const confirmed = nowSec();
+      session.startedAt = confirmed;
+      session.endsAt = confirmed + seconds.value;
+      writeSession(dir, session);
+
       phase = 'active';
       blockMessage = null;
       warning = null;
