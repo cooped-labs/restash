@@ -676,6 +676,33 @@ body.theme-dark .awake-modal { box-shadow: none; }
   padding: 2px 4px;
 }
 .awake-x:hover { color: var(--fg); }
+.awake-wait {
+  position: absolute;
+  inset: 0;
+  z-index: 7;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(245, 245, 244, 0.72);
+  border-radius: 14px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 160ms ease;
+}
+body.theme-dark .awake-wait { background: rgba(18, 18, 20, 0.72); }
+.awake-wait.is-on { opacity: 1; pointer-events: auto; }
+.awake-spinner {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 2px solid var(--field-line);
+  border-top-color: var(--fg);
+  animation: awake-spin 0.7s linear infinite;
+}
+@keyframes awake-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .awake-spinner { animation: none; border-top-color: var(--fg); opacity: 0.8; }
+}
 .awake-lead {
   position: relative;
   height: 44px;

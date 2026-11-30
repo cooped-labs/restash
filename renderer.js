@@ -3686,12 +3686,20 @@ function markAwakeIntro() {
   return n;
 }
 
+function setAwakeWait(on) {
+  const wait = $('awakeWait');
+  if (!wait) return;
+  wait.classList.toggle('is-on', !!on);
+  wait.setAttribute('aria-hidden', on ? 'false' : 'true');
+}
+
 function takeAwakeStatus(status) {
   awakeStatus = status || { supported: false };
   if (!awakeDefaultApplied && awakeStatus.defaultSeconds) {
     awakeSeconds = awakeStatus.defaultSeconds;
     awakeDefaultApplied = true;
   }
+  if (awakeStatus.phase === 'active' || awakeStatus.phase === 'ending') setAwakeWait(false);
   renderAwake();
 }
 
@@ -3838,6 +3846,7 @@ function stopAwakeTour() {
 function closeAwake() {
   cancelAwakeReturn();
   stopAwakeTour();
+  setAwakeWait(false);
   const sheet = $('awakeBackdrop');
   if (awakeOutTimer) { clearTimeout(awakeOutTimer); awakeOutTimer = 0; }
   sheet?.classList.remove('is-in', 'is-swap', 'is-out');
@@ -3978,6 +3987,7 @@ function playAwakeTour() {
 async function runAwake(action, opts) {
   if (awakeBusy) return;
   awakeBusy = true;
+  if (opts && opts.armReturn) setAwakeWait(true);
   paintAwakeSheet($('awakeBackdrop') && !$('awakeBackdrop').classList.contains('hidden'));
   syncAwakeFooter();
   let result = null;
@@ -3988,8 +3998,11 @@ async function runAwake(action, opts) {
     toast(err && err.message ? err.message : 'Awake failed');
   } finally {
     awakeBusy = false;
+    const started = opts && opts.armReturn && result && result.ok && result.code === 'active';
+    if (!started) setAwakeWait(false);
     try { takeAwakeStatus(await window.restash.awakeStatus()); } catch { syncAwakeFooter(); }
-    if (opts && opts.armReturn && result && result.ok && result.code === 'active') {
+    if (started) {
+      setAwakeWait(false);
       const backdrop = $('awakeBackdrop');
       if (backdrop && !backdrop.classList.contains('hidden')) scheduleAwakeReturn();
     }
