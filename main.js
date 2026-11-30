@@ -85,6 +85,18 @@ function applyAwakeChrome(status) {
   if (win && !win.isDestroyed()) win.webContents.send('awake:status', status);
 }
 
+function awakeContextItems(isMac) {
+  if (!isMac) return [];
+  const status = awakeService ? awakeService.getStatus() : null;
+  const live = !!(status && status.phase === 'active' && status.remainingSec != null);
+  const label = live ? formatCountdown(status.remainingSec) : '';
+  return [
+    ...(live ? [{ label: `Awake    ${label}`, enabled: false }] : []),
+    { label: 'Awake…', click: () => { togglePopover(); setTimeout(() => win?.webContents.send('open:awake'), 160); } },
+    { label: 'End Awake', enabled: live, click: () => { if (awakeService) awakeService.endSession('user').catch(() => {}); } },
+  ];
+}
+
 const STORE_FILE = path.join(app.getPath('userData'), 'items.json');
 const SETTINGS_FILE = path.join(app.getPath('userData'), 'settings.json');
 const CLIPBOARD_HISTORY_FILE = path.join(app.getPath('userData'), 'clipboard-history.json');
@@ -1494,7 +1506,7 @@ app.whenReady().then(() => {
     { label: 'Open Restash', click: togglePopover },
     { type: 'separator' },
     { label: 'Decode QR…', click: () => decodeQRAndShowPreview() },
-    ...(isMac ? [{ label: 'Awake…', click: () => { togglePopover(); setTimeout(() => win?.webContents.send('open:awake'), 160); } }] : []),
+    ...awakeContextItems(isMac),
     { type: 'separator' },
     { label: 'Settings…', accelerator: isMac ? 'Cmd+,' : undefined, click: () => { togglePopover(); setTimeout(() => win?.webContents.send('open:settings'), 120); } },
     { label: 'Check for Updates…', click: () => win?.webContents.send('open:updates') },
@@ -2395,7 +2407,7 @@ end if`;
     if (!win) return;
     const base = cardSize(currentMode === 'grid' ? 'grid' : 'list');
     const size = open
-      ? { width: Math.max(base.width, 340), height: Math.max(base.height, 560) }
+      ? { width: Math.max(base.width, 320), height: Math.max(base.height, 420) }
       : base;
     const cur = win.getBounds();
     const width = size.width + SHADOW_PAD * 2;

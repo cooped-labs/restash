@@ -63,8 +63,14 @@
 
   <!-- Menu-bar dropdown footer (list mode only) -->
   <footer id="dropdownFooter" class="dropdown-footer hidden">
+    <div class="awake-livebar hidden" id="awakeLivebar">
+      <button class="awake-live-open" type="button" data-act="awake" id="awakeLiveOpen">
+        <span>Awake</span><span id="awakeBtnTime"></span>
+      </button>
+      <button class="footer-end" id="footerEnd" type="button">End</button>
+    </div>
     <button class="footer-btn" data-act="new">＋ New</button>
-    <button class="footer-btn hidden" data-act="awake" id="awakeBtn" title="Keep this Mac awake">Awake</button>
+    <button class="footer-btn hidden" data-act="awake" id="awakeBtn" title="Keep this Mac awake"><span id="awakeBtnLabel">Awake</span><span class="new-tag" id="awakeNew">NEW</span></button>
     <div class="footer-spacer"></div>
     <button class="footer-btn icon-only" data-act="theme" id="themeToggle" title="Toggle dark mode">☾</button>
     <button class="footer-btn icon-only" data-act="settings" title="Settings (⌘,)">⚙</button>
@@ -293,17 +299,74 @@
     </div>
   </div>
 
-  <!-- Awake session — macOS lid-closed keep-awake. Hidden until status says supported. -->
+  <!-- Awake — timed lid-closed session. The list gives way to this sheet. -->
   <div id="awakeBackdrop" class="backdrop hidden">
     <div class="modal awake-modal">
-      <div class="modal-header">Awake</div>
-      <div class="modal-body" id="awakeBody"></div>
-      <div class="modal-footer">
-        <button id="awakeRemoveBtn" class="btn ghost hidden" type="button">Remove setup</button>
-        <div class="spacer"></div>
-        <button id="awakeCloseBtn" class="btn ghost" type="button">Close</button>
-        <button id="awakePrimaryBtn" class="btn primary" type="button">Start</button>
+      <button id="awakeCloseBtn" class="awake-x" type="button" aria-label="Close">×</button>
+      <div id="awakeTour" class="awake-tour" aria-hidden="true">
+        <p class="tour-title">How Awake works</p>
+        <div class="tour-stage">
+          <div class="tour-scene" data-scene="time">
+            <div class="toy-clock">
+              <div class="toy-time"><b>1</b><i>:</i><b>00</b></div>
+              <div class="toy-unit"><span>hours</span><span>min</span></div>
+            </div>
+          </div>
+          <div class="tour-scene" data-scene="tap">
+            <div class="tap-wrap">
+              <div class="toy-btn">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.6" d="M4 8.5h16v7.2c0 .8-.7 1.5-1.6 1.5H5.6c-.9 0-1.6-.7-1.6-1.5z"/><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" d="M3 19.5h18"/></svg>
+                Keep It Awake
+              </div>
+              <svg class="toy-cursor" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M6 3.5l10.2 10.2h-4.4l1.7 5.4-2.5.8-1.8-5.3H6z"/></svg>
+            </div>
+          </div>
+          <div class="tour-scene" data-scene="lid">
+            <div class="toy-laptop">
+              <div class="toy-screen"></div>
+              <div class="toy-deck"></div>
+            </div>
+          </div>
+          <div class="tour-scene" data-scene="bot">
+            <div class="work-pair">
+              <div class="asleep" aria-hidden="true"><div class="asleep-lid"></div><div class="asleep-base"></div></div>
+              <div class="runner">
+                <span class="wind" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+                <img class="agent agent-clawd" src="assets/awake/clawd-agent.png" alt="Clawd" />
+              </div>
+              <div class="runner runner-grok">
+                <span class="wind" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+                <svg class="agent agent-grok" viewBox="0 0 24 24" aria-label="Grok"><path fill="currentColor" fill-rule="evenodd" d="M 21.675 8.364 C 22.181 9.711 22.401 11.160 22.318 12.596 C 22.240 13.947 21.893 15.281 21.305 16.500 C 19.286 20.674 14.707 23.000 10.145 22.167 C 9.064 21.970 8.015 21.599 7.049 21.073 C 6.010 20.506 5.070 19.758 4.283 18.874 C 3.438 17.927 2.772 16.824 2.325 15.636 C 1.819 14.289 1.599 12.840 1.682 11.404 C 1.760 10.053 2.107 8.719 2.695 7.500 C 4.714 3.326 9.293 1.000 13.855 1.833 C 14.936 2.030 15.985 2.401 16.951 2.927 C 17.990 3.494 18.930 4.242 19.717 5.126 C 20.562 6.073 21.228 7.177 21.675 8.364 Z M 12.012 6.137 L 12.309 6.139 L 12.599 6.198 L 12.871 6.314 L 13.114 6.485 L 13.310 6.706 L 13.490 6.943 L 13.665 7.183 L 13.838 7.423 L 14.010 7.666 L 14.178 7.911 L 14.344 8.157 L 14.509 8.405 L 14.670 8.653 L 14.830 8.903 L 14.986 9.155 L 15.124 9.418 L 15.206 9.703 L 15.222 9.998 L 15.171 10.290 L 15.052 10.562 L 14.872 10.797 L 14.641 10.982 L 14.374 11.108 L 14.083 11.168 L 13.787 11.160 L 13.500 11.086 L 13.235 10.954 L 13.003 10.767 L 12.817 10.537 L 12.659 10.287 L 12.497 10.037 L 12.334 9.790 L 12.170 9.542 L 12.003 9.296 L 11.837 9.051 L 11.667 8.807 L 11.495 8.565 L 11.322 8.323 L 11.148 8.084 L 10.978 7.839 L 10.869 7.565 L 10.839 7.271 L 10.890 6.979 L 11.016 6.712 L 11.209 6.486 L 11.449 6.312 L 11.721 6.195 Z M 16.385 4.055 L 16.653 4.082 L 16.911 4.159 L 17.157 4.272 L 17.386 4.412 L 17.600 4.576 L 17.793 4.764 L 17.972 4.967 L 18.144 5.175 L 18.313 5.386 L 18.475 5.601 L 18.633 5.818 L 18.787 6.041 L 18.934 6.267 L 19.077 6.495 L 19.214 6.728 L 19.347 6.963 L 19.474 7.200 L 19.594 7.441 L 19.685 7.696 L 19.736 7.960 L 19.734 8.229 L 19.659 8.486 L 19.488 8.692 L 19.239 8.788 L 18.971 8.769 L 18.720 8.673 L 18.494 8.528 L 18.293 8.347 L 18.119 8.141 L 17.972 7.915 L 17.846 7.677 L 17.716 7.442 L 17.582 7.206 L 17.442 6.976 L 17.298 6.748 L 17.150 6.523 L 16.997 6.300 L 16.838 6.083 L 16.676 5.868 L 16.508 5.655 L 16.336 5.449 L 16.158 5.245 L 16.001 5.026 L 15.884 4.783 L 15.837 4.519 L 15.911 4.264 L 16.121 4.101 Z"/></svg>
+              </div>
+            </div>
+          </div>
+        </div>
+        <p class="tour-cap" id="tourCap">Pick a time</p>
+        <div class="tour-dots" id="tourDots"><i></i><i></i><i></i><i></i></div>
+        <button type="button" class="tour-skip" id="tourSkip">Skip</button>
       </div>
+      <div class="modal-body" id="awakeBody"></div>
+      <div class="awake-foot">
+        <button id="awakeEnd" class="awake-end" type="button">End</button>
+        <button id="awakePrimaryBtn" class="awake-cta" type="button">
+          <svg class="lap lap-line" viewBox="0 0 24 24" aria-hidden="true">
+            <g class="screen-g">
+              <path class="screen" pathLength="100" d="M3 9C3 6.17157 3 4.75736 3.87868 3.87868C4.75736 3 6.17157 3 9 3H15C17.8284 3 19.2426 3 20.1213 3.87868C21 4.75736 21 6.17157 21 9V14C21 15.8856 21 16.8284 20.4142 17.4142C19.8284 18 18.8856 18 17 18H7C5.11438 18 4.17157 18 3.58579 17.4142C3 16.8284 3 15.8856 3 14V9Z"/>
+              <path class="notch" pathLength="100" d="M15 15H9"/>
+            </g>
+            <path class="base" d="M22 21H2"/>
+          </svg>
+          <svg class="lap lap-fill" viewBox="0 0 24 24" aria-hidden="true">
+            <path class="base" d="M1 20.24C1 19.8203 1.3436 19.48 1.76744 19.48H22.2326C22.6564 19.48 23 19.8203 23 20.24C23 20.6597 22.6564 21 22.2326 21H1.76744C1.3436 21 1 20.6597 1 20.24Z"/>
+            <g class="body">
+              <path class="body-shape" d="M3.68981 3.8904C2.7907 4.78079 2.7907 6.21386 2.7907 9.08V14.1467C2.7907 16.0574 2.7907 17.0128 3.39011 17.6064C3.98952 18.2 4.95425 18.2 6.88372 18.2H17.1163C19.0457 18.2 20.0105 18.2 20.6099 17.6064C21.2093 17.0128 21.2093 16.0574 21.2093 14.1467V9.08C21.2093 6.21386 21.2093 4.78079 20.3102 3.8904C19.4111 3 17.964 3 15.0698 3H8.93023C6.03603 3 4.58893 3 3.68981 3.8904Z"/>
+              <path class="dash" d="M8.16279 15.16C8.16279 14.7403 8.50639 14.4 8.93023 14.4H15.0698C15.4936 14.4 15.8372 14.7403 15.8372 15.16C15.8372 15.5797 15.4936 15.92 15.0698 15.92H8.93023C8.50639 15.92 8.16279 15.5797 8.16279 15.16Z"/>
+            </g>
+          </svg>
+          <span id="awakeCtaLabel">Keep It Awake</span>
+        </button>
+      </div>
+      <button id="awakeRemoveBtn" class="awake-quiet hidden" type="button">Remove setup</button>
     </div>
   </div>
 

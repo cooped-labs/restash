@@ -3634,13 +3634,27 @@ function wire() {
 }
 
 // ---------- Awake (macOS lid-closed sessions) ----------
-const AWAKE_PRESETS = [[1800, '30m'], [3600, '1h'], [7200, '2h'], [14400, '4h']];
 let awakeStatus = null;
 let awakeSeconds = 3600;
 let awakeDefaultApplied = false;
-let awakeViewKey = '';
-let awakeHoldTimer = null;
 let awakeBusy = false;
+let awakeShownEnd = null;
+let awakeReturnTimer = 0;
+let awakeOutTimer = 0;
+let awakeIntroCount = null;
+let awakeTourGen = 0;
+let awakeTourTimers = [];
+let awakeSwapTimer = 0;
+let awakeInTimer = 0;
+let awakePulseTimer = 0;
+
+const AWAKE_RETURN_MS = 6500;
+const AWAKE_TOUR = [
+  { id: 'time', cap: 'Pick a time', ms: 2500 },
+  { id: 'tap', cap: 'Tap Keep It Awake', ms: 2500 },
+  { id: 'lid', cap: 'Close the lid', ms: 2400 },
+  { id: 'bot', cap: 'Agents keep working', ms: 2700 },
+];
 
 function formatAwakeLeft(totalSec) {
   const s = Math.max(0, Math.floor(Number(totalSec) || 0));
@@ -3658,10 +3672,18 @@ function awakeReady(status) {
   return !!(status && status.setup && status.setup.sudoers && status.setup.agent);
 }
 
-function awakeKey(status) {
-  if (!status || !status.supported) return 'off';
-  const setup = status.setup || {};
-  return [status.phase, setup.sudoers ? 1 : 0, setup.agent ? 1 : 0, status.message || ''].join('|');
+function awakeIntroSeen() {
+  if (awakeIntroCount != null) return awakeIntroCount;
+  try { return Number(localStorage.getItem('restash-awake-intro') || 0); }
+  catch { return 0; }
+}
+
+function markAwakeIntro() {
+  const n = Math.min(2, awakeIntroSeen() + 1);
+  awakeIntroCount = n;
+  try { localStorage.setItem('restash-awake-intro', String(n)); } catch { /* private mode */ }
+  syncAwakeFooter();
+  return n;
 }
 
 function takeAwakeStatus(status) {
@@ -3673,165 +3695,304 @@ function takeAwakeStatus(status) {
   renderAwake();
 }
 
-function renderAwakeButton() {
+function syncAwakeFooter() {
   const btn = $('awakeBtn');
-  if (!btn) return;
+  const livebar = $('awakeLivebar');
   const status = awakeStatus;
+  if (!btn) return;
   if (!status || !status.supported) {
     btn.classList.add('hidden');
+    livebar?.classList.add('hidden');
     return;
   }
-  btn.classList.remove('hidden');
-  const live = status.phase === 'active' && status.remainingSec != null;
-  btn.classList.toggle('awake-live', !!live);
-  btn.textContent = live ? formatAwakeLeft(status.remainingSec) : (status.phase === 'blocked' ? 'Awake' : 'Awake');
+  const sessionOn = status.phase === 'active' || status.phase === 'ending' || status.phase === 'starting';
+  const label = $('awakeBtnLabel');
+  if (label) label.textContent = 'Awake';
+  const time = $('awakeBtnTime');
+  if (time) {
+    time.textContent = (status.phase === 'active' && status.remainingSec != null)
+      ? formatAwakeLeft(status.remainingSec)
+      : (sessionOn ? '…' : '');
+  }
+  btn.classList.toggle('hidden', sessionOn);
+  livebar?.classList.toggle('hidden', !sessionOn);
+  $('awakeNew')?.classList.toggle('is-gone', sessionOn || awakeIntroSeen() >= 2);
+  const footerEnd = $('footerEnd');
+  if (footerEnd) footerEnd.disabled = awakeBusy || status.phase === 'ending' || status.phase === 'starting';
   if (status.phase === 'blocked') btn.title = status.message || 'Awake needs attention';
-  else if (live) btn.title = 'Awake session';
+  else if (sessionOn) btn.title = 'Awake session';
   else btn.title = 'Keep this Mac awake';
 }
 
-function renderAwake() {
-  renderAwakeButton();
-  const backdrop = $('awakeBackdrop');
-  if (!backdrop || backdrop.classList.contains('hidden')) return;
-  const key = awakeKey(awakeStatus);
-  if (key !== awakeViewKey) {
-    awakeViewKey = key;
-    paintAwakeBody();
-  } else {
-    const count = $('awakeCount');
-    if (count && awakeStatus && awakeStatus.remainingSec != null) {
-      count.textContent = formatAwakeLeft(awakeStatus.remainingSec);
-    }
-  }
-  paintAwakeFooter();
+function renderAwakeButton() {
+  syncAwakeFooter();
 }
 
-function paintAwakeBody() {
+function mountAwakeSheet() {
   const host = $('awakeBody');
-  const status = awakeStatus || {};
-  if (!host) return;
-  const ready = awakeReady(status);
-  const note = `
-    <div class="awake-note">
-      Keep this Mac awake with the lid closed while an agent works. You set the end time.
-      Closing the lid does not end the session, and opening it does not either.
-      <br><br>
-      Use a hard, ventilated surface. A closed bag can overheat the machine, and a timer is not a heat guarantee.
-      <button type="button" class="awake-link" data-awake-vent>Apple’s ventilation note</button>
-    </div>`;
-  if (status.phase === 'blocked') {
-    host.innerHTML = `${note}<div class="awake-status bad">${escapeHtml(status.message || 'Awake needs attention before it can change sleep.')}</div>`;
-    return;
-  }
-  if (status.phase === 'active') {
-    const until = status.endsAt
-      ? new Date(status.endsAt * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
-      : '';
-    host.innerHTML = `
-      ${note}
-      <div class="awake-count" id="awakeCount">${escapeHtml(formatAwakeLeft(status.remainingSec))}</div>
-      <div class="awake-until">Sleep stays off until ${escapeHtml(until)}</div>
-      <div class="awake-presets">
-        <button type="button" data-awake-extend="1800">+30m</button>
-        <button type="button" data-awake-extend="3600">+1h</button>
-      </div>
-      <button type="button" class="btn hold-end" id="awakeHold">Hold to end</button>
-      <div class="awake-status">On battery, Restash ends the session at ${escapeHtml(String(status.batteryEndPercent))}% while it is open. If Restash quits or crashes, the Mac stays awake until this deadline, then the helper turns sleep back on.</div>`;
-    return;
-  }
-  if (status.phase === 'starting' || status.phase === 'ending') {
-    host.innerHTML = `${note}<div class="awake-status">${status.phase === 'starting' ? 'Checking that sleep stays off…' : 'Turning sleep back on…'}</div>`;
-    return;
-  }
-  if (!ready) {
-    host.innerHTML = `
-      ${note}
-      <div class="awake-status">Setup asks for your password once. It allows only two commands: turn system sleep off, and turn it back on. Any program running as you can use those commands too. A helper then checks once a minute, so a crash still turns sleep back on when the session is over.</div>`;
-    return;
-  }
-  const presets = AWAKE_PRESETS.map(([sec, label]) => {
-    const on = !awakeCustomActive() && awakeSeconds === sec ? ' on' : '';
-    return `<button type="button" data-awake-seconds="${sec}" class="${on.trim()}">${label}</button>`;
-  }).join('');
+  if (!host || host.dataset.mounted) return;
+  host.dataset.mounted = '1';
+  const hours = Math.floor(awakeSeconds / 3600);
+  const mins = Math.floor((awakeSeconds % 3600) / 60);
   host.innerHTML = `
-    ${note}
-    <div class="awake-presets">${presets}</div>
-    <div class="awake-custom">
-      <input id="awakeHours" type="number" min="0" max="720" value="0" aria-label="Hours" />
-      <span>h</span>
-      <input id="awakeMinutes" type="number" min="0" max="59" value="0" aria-label="Minutes" />
-      <span>m</span>
-    </div>
-    <label class="field">
-      <span>End on battery at</span>
-      <div class="awake-custom">
-        <input id="awakeBattery" type="number" min="0" max="50" value="${Number(status.batteryEndPercent) || 0}" aria-label="Battery percent" />
-        <span>percent. 0 leaves the deadline in charge.</span>
+    <p class="awake-lead" id="awakeLead">
+      <span class="lead-line is-on" id="leadIdle">Keep your machine awake <span class="quiet">while it's closed</span></span>
+      <span class="lead-line" id="leadReady">Awake is now activated.<span class="quiet">You can close your laptop.</span></span>
+    </p>
+    <p class="awake-note" id="awakeNote"></p>
+    <div class="time-stage">
+      <div class="awake-clock is-on" id="awakeClock">
+        <label class="awake-unit">
+          <input id="awakeHours" type="number" min="0" max="720" inputmode="numeric" value="${hours}" aria-label="Hours" />
+          <span>hours</span>
+        </label>
+        <span class="awake-colon">:</span>
+        <label class="awake-unit">
+          <input id="awakeMinutes" type="number" min="0" max="59" inputmode="numeric" value="${String(mins).padStart(2, '0')}" aria-label="Minutes" />
+          <span>min</span>
+        </label>
       </div>
-    </label>
-    <div class="awake-status">That battery check runs only while Restash is open.</div>`;
+      <div class="awake-count" id="awakeCount"></div>
+    </div>`;
 }
 
-function awakeCustomActive() {
-  const hours = $('awakeHours');
-  const mins = $('awakeMinutes');
-  if (!hours || !mins) return false;
-  return (Number(hours.value) || 0) + (Number(mins.value) || 0) > 0;
+function setAwakeOn(el, on) {
+  if (el) el.classList.toggle('is-on', !!on);
 }
 
-function paintAwakeFooter() {
+function paintAwakeSheet(animate) {
+  mountAwakeSheet();
   const status = awakeStatus || {};
+  const counting = status.phase === 'active' || status.phase === 'ending';
+  const showEnd = counting || status.phase === 'blocked';
+  setAwakeOn($('leadIdle'), !counting);
+  setAwakeOn($('leadReady'), counting);
+  setAwakeOn($('awakeClock'), !counting);
+  setAwakeOn($('awakeCount'), counting);
+  setAwakeOn($('awakePrimaryBtn'), !showEnd);
+  setAwakeOn($('awakeEnd'), showEnd);
+  const count = $('awakeCount');
+  if (count && counting) count.textContent = formatAwakeLeft(status.remainingSec);
+  const note = $('awakeNote');
+  if (note) {
+    let text = '';
+    let bad = false;
+    if (status.phase === 'blocked') {
+      text = status.message || 'Awake needs attention.';
+      bad = true;
+    } else if (status.phase === 'starting') {
+      text = 'Turning sleep off…';
+    } else if (!counting && status.warning) {
+      text = status.warning;
+    }
+    note.textContent = text;
+    note.classList.toggle('bad', bad);
+  }
+  const label = $('awakeCtaLabel');
+  if (label) label.textContent = 'Keep It Awake';
   const primary = $('awakePrimaryBtn');
+  if (primary) primary.disabled = awakeBusy || status.phase === 'starting';
+  const end = $('awakeEnd');
+  if (end) end.disabled = awakeBusy || status.phase === 'ending';
   const remove = $('awakeRemoveBtn');
   if (remove) {
-    const showRemove = status.phase === 'idle' && status.setup && (status.setup.sudoers || status.setup.agent);
+    const showRemove = !showEnd && status.phase !== 'starting' && status.setup && (status.setup.sudoers || status.setup.agent);
     remove.classList.toggle('hidden', !showRemove);
   }
-  if (!primary) return;
-  primary.disabled = !!awakeBusy || status.phase === 'starting' || status.phase === 'ending' || status.phase === 'blocked' || status.phase === 'active';
-  if (status.phase === 'active') primary.textContent = 'Running';
-  else if (status.phase === 'starting' || status.phase === 'ending' || awakeBusy) primary.textContent = 'Working…';
-  else if (status.phase === 'blocked') primary.textContent = 'Unavailable';
-  else if (!awakeReady(status)) primary.textContent = 'Set up Awake';
-  else primary.textContent = 'Start';
+  if (animate && awakeShownEnd !== null && awakeShownEnd !== showEnd) pulseAwakeSwap();
+  awakeShownEnd = showEnd;
+}
+
+function pulseAwakeSwap() {
+  const sheet = $('awakeBackdrop');
+  if (!sheet) return;
+  sheet.classList.remove('is-swap');
+  if (awakeSwapTimer) clearTimeout(awakeSwapTimer);
+  void sheet.offsetWidth;
+  sheet.classList.add('is-swap');
+  awakeSwapTimer = setTimeout(() => sheet.classList.remove('is-swap'), 320);
+}
+
+function renderAwake() {
+  syncAwakeFooter();
+  const backdrop = $('awakeBackdrop');
+  if (!backdrop || backdrop.classList.contains('hidden')) return;
+  paintAwakeSheet(true);
+}
+
+function cancelAwakeReturn() {
+  if (awakeReturnTimer) clearTimeout(awakeReturnTimer);
+  awakeReturnTimer = 0;
+}
+
+function stopAwakeTour() {
+  awakeTourGen += 1;
+  awakeTourTimers.forEach(clearTimeout);
+  awakeTourTimers = [];
+  const tour = $('awakeTour');
+  if (!tour) return;
+  tour.classList.remove('is-on', 'is-closing');
+  tour.setAttribute('aria-hidden', 'true');
+}
+
+function closeAwake() {
+  cancelAwakeReturn();
+  stopAwakeTour();
+  const sheet = $('awakeBackdrop');
+  if (awakeOutTimer) { clearTimeout(awakeOutTimer); awakeOutTimer = 0; }
+  sheet?.classList.remove('is-in', 'is-swap', 'is-out');
+  sheet?.classList.add('hidden');
+  awakeShownEnd = null;
+  window.restash.awakePanel?.(false);
+  focusSearch();
+}
+
+function returnAwakeToList() {
+  const sheet = $('awakeBackdrop');
+  if (!sheet || sheet.classList.contains('hidden') || sheet.classList.contains('is-out')) return;
+  sheet.classList.remove('is-in', 'is-swap');
+  void sheet.offsetWidth;
+  sheet.classList.add('is-out');
+  if (awakeOutTimer) clearTimeout(awakeOutTimer);
+  awakeOutTimer = setTimeout(() => {
+    awakeOutTimer = 0;
+    closeAwake();
+  }, 320);
+}
+
+function scheduleAwakeReturn() {
+  cancelAwakeReturn();
+  awakeReturnTimer = setTimeout(() => {
+    awakeReturnTimer = 0;
+    if (!awakeStatus || awakeStatus.phase !== 'active') return;
+    returnAwakeToList();
+  }, AWAKE_RETURN_MS);
 }
 
 function openAwake() {
   const backdrop = $('awakeBackdrop');
   if (!backdrop || !awakeStatus || !awakeStatus.supported) return;
-  awakeViewKey = '';
-  backdrop.classList.remove('hidden');
+  const wasClosed = backdrop.classList.contains('hidden');
+  cancelAwakeReturn();
+  if (awakeOutTimer) { clearTimeout(awakeOutTimer); awakeOutTimer = 0; }
+  backdrop.classList.remove('hidden', 'is-out');
   window.restash.awakePanel?.(true);
-  renderAwake();
+  if (wasClosed) awakeShownEnd = null;
+  paintAwakeSheet(false);
+  syncAwakeFooter();
+  if (wasClosed) {
+    backdrop.classList.remove('is-in');
+    void backdrop.offsetWidth;
+    backdrop.classList.add('is-in');
+    if (awakeInTimer) clearTimeout(awakeInTimer);
+    awakeInTimer = setTimeout(() => backdrop.classList.remove('is-in'), 280);
+  }
+  const busy = awakeStatus.phase === 'active' || awakeStatus.phase === 'starting' || awakeStatus.phase === 'ending';
+  if (wasClosed && !busy && awakeIntroSeen() < 2) playAwakeTour();
 }
 
-function closeAwake() {
-  cancelAwakeHold();
-  $('awakeBackdrop')?.classList.add('hidden');
-  window.restash.awakePanel?.(false);
-  focusSearch();
+function readAwakeClock() {
+  const hours = Math.max(0, parseInt($('awakeHours')?.value, 10) || 0);
+  const mins = Math.min(59, Math.max(0, parseInt($('awakeMinutes')?.value, 10) || 0));
+  const sec = hours * 3600 + mins * 60;
+  if (sec >= 60) awakeSeconds = Math.min(sec, 30 * 86400);
 }
 
-function cancelAwakeHold() {
-  if (awakeHoldTimer) clearTimeout(awakeHoldTimer);
-  awakeHoldTimer = null;
-  $('awakeHold')?.classList.remove('holding');
+function showTourFrame(scene) {
+  const known = AWAKE_TOUR.some((item) => item.id === scene) ? scene : 'time';
+  document.querySelectorAll('.tour-scene').forEach((el) => {
+    el.classList.toggle('is-on', el.dataset.scene === known);
+  });
+  const item = AWAKE_TOUR.find((entry) => entry.id === known);
+  const cap = $('tourCap');
+  if (cap && item) cap.textContent = item.cap;
+  const index = AWAKE_TOUR.findIndex((entry) => entry.id === known);
+  const dots = $('tourDots');
+  if (dots) [...dots.children].forEach((dot, i) => dot.classList.toggle('is-on', i === index));
 }
 
-async function runAwake(action) {
+function pulseAwakeCta() {
+  const cta = $('awakePrimaryBtn');
+  if (!cta || !cta.classList.contains('is-on')) return;
+  cta.classList.remove('is-pulse');
+  void cta.offsetWidth;
+  cta.classList.add('is-pulse');
+  if (awakePulseTimer) clearTimeout(awakePulseTimer);
+  awakePulseTimer = setTimeout(() => cta.classList.remove('is-pulse'), 2900);
+}
+
+function finishAwakeTour() {
+  const tour = $('awakeTour');
+  if (!tour) return;
+  tour.classList.remove('is-on', 'is-closing');
+  tour.setAttribute('aria-hidden', 'true');
+  const backdrop = $('awakeBackdrop');
+  const open = backdrop && !backdrop.classList.contains('hidden');
+  const phase = awakeStatus && awakeStatus.phase;
+  if (open && phase !== 'active' && phase !== 'ending' && phase !== 'starting' && phase !== 'blocked') pulseAwakeCta();
+}
+
+function endAwakeTour() {
+  awakeTourGen += 1;
+  awakeTourTimers.forEach(clearTimeout);
+  awakeTourTimers = [];
+  const tour = $('awakeTour');
+  if (!tour || !tour.classList.contains('is-on') || tour.classList.contains('is-closing')) {
+    if (tour && !tour.classList.contains('is-on')) finishAwakeTour();
+    return;
+  }
+  tour.classList.add('is-closing');
+  tour.setAttribute('aria-hidden', 'true');
+  awakeTourTimers.push(setTimeout(finishAwakeTour, 460));
+}
+
+function playAwakeTour() {
+  const tour = $('awakeTour');
+  if (!tour || tour.classList.contains('is-on')) return;
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    markAwakeIntro();
+    pulseAwakeCta();
+    return;
+  }
+  markAwakeIntro();
+  const mine = ++awakeTourGen;
+  tour.classList.add('is-on');
+  tour.setAttribute('aria-hidden', 'false');
+  showTourFrame(AWAKE_TOUR[0].id);
+  let at = 0;
+  for (let i = 1; i < AWAKE_TOUR.length; i++) {
+    at += AWAKE_TOUR[i - 1].ms;
+    const scene = AWAKE_TOUR[i].id;
+    awakeTourTimers.push(setTimeout(() => {
+      if (awakeTourGen !== mine) return;
+      showTourFrame(scene);
+    }, at));
+  }
+  at += AWAKE_TOUR[AWAKE_TOUR.length - 1].ms;
+  awakeTourTimers.push(setTimeout(() => {
+    if (awakeTourGen !== mine) return;
+    endAwakeTour();
+  }, at));
+}
+
+async function runAwake(action, opts) {
   if (awakeBusy) return;
   awakeBusy = true;
-  paintAwakeFooter();
+  paintAwakeSheet($('awakeBackdrop') && !$('awakeBackdrop').classList.contains('hidden'));
+  syncAwakeFooter();
+  let result = null;
   try {
-    const result = await action();
-    if (result && result.supported === false) return;
+    result = await action();
     if (result && result.ok === false && result.message) toast(result.message);
   } catch (err) {
     toast(err && err.message ? err.message : 'Awake failed');
   } finally {
     awakeBusy = false;
-    try { takeAwakeStatus(await window.restash.awakeStatus()); } catch { paintAwakeFooter(); }
+    try { takeAwakeStatus(await window.restash.awakeStatus()); } catch { syncAwakeFooter(); }
+    if (opts && opts.armReturn && result && result.ok && result.code === 'active') {
+      const backdrop = $('awakeBackdrop');
+      if (backdrop && !backdrop.classList.contains('hidden')) scheduleAwakeReturn();
+    }
   }
 }
 
@@ -3839,66 +4000,52 @@ function wireAwake() {
   const body = $('awakeBody');
   if (!body || body.dataset.wired) return;
   body.dataset.wired = '1';
-  body.addEventListener('click', (e) => {
-    if (e.target.closest('[data-awake-vent]')) {
-      window.restash.openExternal('https://support.apple.com/en-us/102336');
-      return;
-    }
-    const extend = e.target.closest('[data-awake-extend]');
-    if (extend) {
-      runAwake(() => window.restash.awakeExtend(Number(extend.dataset.awakeExtend)));
-      return;
-    }
-    const preset = e.target.closest('[data-awake-seconds]');
-    if (!preset) return;
-    awakeSeconds = Number(preset.dataset.awakeSeconds);
-    const hours = $('awakeHours');
-    const mins = $('awakeMinutes');
-    if (hours) hours.value = '0';
-    if (mins) mins.value = '0';
-    body.querySelectorAll('[data-awake-seconds]').forEach((btn) => {
-      btn.classList.toggle('on', Number(btn.dataset.awakeSeconds) === awakeSeconds);
-    });
-  });
   body.addEventListener('input', (e) => {
-    if (e.target.id === 'awakeHours' || e.target.id === 'awakeMinutes') {
-      const hours = Number($('awakeHours')?.value) || 0;
-      const mins = Number($('awakeMinutes')?.value) || 0;
-      const sec = hours * 3600 + mins * 60;
-      if (sec >= 60) {
-        awakeSeconds = sec;
-        body.querySelectorAll('[data-awake-seconds]').forEach((btn) => btn.classList.remove('on'));
-      }
-    }
-    if (e.target.id === 'awakeBattery') {
-      const n = Number(e.target.value);
-      if (Number.isInteger(n) && n >= 0 && n <= 50) {
-        window.restash.awakeConfig({ batteryEndPercent: n }).catch(() => {});
-      }
-    }
+    if (e.target.id === 'awakeHours' || e.target.id === 'awakeMinutes') readAwakeClock();
   });
-  body.addEventListener('pointerdown', (e) => {
-    const hold = e.target.closest('#awakeHold');
-    if (!hold) return;
-    cancelAwakeHold();
-    hold.classList.add('holding');
-    awakeHoldTimer = setTimeout(() => {
-      awakeHoldTimer = null;
-      runAwake(() => window.restash.awakeEnd());
-    }, 600);
+  body.addEventListener('focusout', (e) => {
+    if (e.target.id !== 'awakeMinutes') return;
+    const n = Math.min(59, Math.max(0, parseInt(e.target.value, 10) || 0));
+    e.target.value = String(n).padStart(2, '0');
   });
-  window.addEventListener('pointerup', cancelAwakeHold);
-  window.addEventListener('pointercancel', cancelAwakeHold);
-  $('awakeCloseBtn')?.addEventListener('click', closeAwake);
+  $('awakeCloseBtn')?.addEventListener('click', () => {
+    stopAwakeTour();
+    cancelAwakeReturn();
+    returnAwakeToList();
+  });
   $('awakeBackdrop')?.addEventListener('click', (e) => {
-    if (e.target === $('awakeBackdrop')) closeAwake();
+    if (e.target === $('awakeBackdrop')) {
+      stopAwakeTour();
+      cancelAwakeReturn();
+      returnAwakeToList();
+    }
+  });
+  $('tourSkip')?.addEventListener('click', endAwakeTour);
+  $('awakeEnd')?.addEventListener('click', () => {
+    cancelAwakeReturn();
+    runAwake(() => window.restash.awakeEnd());
+  });
+  $('footerEnd')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    cancelAwakeReturn();
+    runAwake(() => window.restash.awakeEnd());
   });
   $('awakePrimaryBtn')?.addEventListener('click', () => {
-    if (!awakeReady(awakeStatus)) return runAwake(() => window.restash.awakeSetup());
-    return runAwake(() => window.restash.awakeStart(awakeSeconds));
+    $('awakePrimaryBtn')?.classList.remove('is-pulse');
+    if (awakeBusy) return;
+    if (awakeStatus && (awakeStatus.phase === 'active' || awakeStatus.phase === 'starting' || awakeStatus.phase === 'ending')) return;
+    readAwakeClock();
+    runAwake(async () => {
+      if (!awakeReady(awakeStatus)) {
+        const setup = await window.restash.awakeSetup();
+        if (!setup || setup.ok === false) return setup;
+      }
+      return window.restash.awakeStart(awakeSeconds);
+    }, { armReturn: true });
   });
   $('awakeRemoveBtn')?.addEventListener('click', () => runAwake(() => window.restash.awakeRemoveSetup()));
 }
+
 
 // ---------- boot ----------
 (async function init() {

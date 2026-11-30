@@ -95,6 +95,8 @@ posts `⌘V` — so the paste always lands where you meant it to.
 
 On a MacBook, **Awake** keeps the machine from sleeping with the lid closed for a time you choose, so an agent can finish work you already started. You set the end time. Closing the lid leaves the session running, and opening the lid leaves it running too. At the deadline Restash turns sleep back on. If the lid is closed and no external display is connected, it then asks macOS to sleep.
 
+In the menu, choose a duration and tap **Keep It Awake**. The first time, macOS asks for your password. The sheet then says the Mac is awake and you can close it, and returns to the list while the countdown keeps running in the menu bar and on the list. End is on that sheet, on the list, and on the Restash tray menu.
+
 Setup asks for your password once. It installs a sudoers rule for exactly two commands: turn system sleep off, and turn it back on (`pmset -a disablesleep`). The rule is for your user, so any program running as you can use those two commands. A launchd helper checks about once a minute. If Restash quits or crashes, the Mac stays awake until the deadline, and the helper turns sleep back on. The battery floor (default 10%, or 0 to leave the deadline in charge) is checked only while Restash is open.
 
 Put the Mac on a hard, ventilated surface. A closed bag can overheat it, and the timer is not a heat guarantee. [Apple’s ventilation note](https://support.apple.com/en-us/102336).
