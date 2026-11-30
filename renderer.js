@@ -3674,14 +3674,14 @@ function awakeReady(status) {
 
 function awakeIntroSeen() {
   if (awakeIntroCount != null) return awakeIntroCount;
-  try { return Number(localStorage.getItem('restash-awake-intro') || 0); }
+  try { return Number(localStorage.getItem('restash-awake-intro-2') || 0); }
   catch { return 0; }
 }
 
 function markAwakeIntro() {
   const n = Math.min(2, awakeIntroSeen() + 1);
   awakeIntroCount = n;
-  try { localStorage.setItem('restash-awake-intro', String(n)); } catch { /* private mode */ }
+  try { localStorage.setItem('restash-awake-intro-2', String(n)); } catch { /* private mode */ }
   syncAwakeFooter();
   return n;
 }
