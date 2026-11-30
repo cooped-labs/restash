@@ -3658,12 +3658,10 @@ const AWAKE_TOUR = [
 
 function formatAwakeLeft(totalSec) {
   const s = Math.max(0, Math.floor(Number(totalSec) || 0));
-  const days = Math.floor(s / 86400);
-  const hours = Math.floor((s % 86400) / 3600);
+  const hours = Math.floor(s / 3600);
   const mins = Math.floor((s % 3600) / 60);
   const secs = s % 60;
   const pad = (n) => String(n).padStart(2, '0');
-  if (days > 0) return `${days}d ${hours}h`;
   if (hours > 0) return `${hours}:${pad(mins)}:${pad(secs)}`;
   return `${mins}:${pad(secs)}`;
 }

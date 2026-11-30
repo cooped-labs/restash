@@ -102,7 +102,9 @@ test('duration parsing and the 1 minute / 30 day clamp', () => {
   assert.equal(formatCountdown(45), '0:45');
   assert.equal(formatCountdown(90), '1:30');
   assert.equal(formatCountdown(3661), '1:01:01');
-  assert.equal(formatCountdown(90000), '1d 1h');
+  assert.equal(formatCountdown(86400), '24:00:00');
+  assert.equal(formatCountdown(86399), '23:59:59');
+  assert.equal(formatCountdown(90000), '25:00:00');
 });
 
 test('recovery decisions', () => {

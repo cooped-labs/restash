@@ -799,6 +799,7 @@ body.theme-dark .awake-wait { background: rgba(18, 18, 20, 0.72); }
   text-align: center;
   color: var(--fg);
   margin: 0;
+  white-space: nowrap;
 }
 .awake-count::after {
   content: "";
@@ -933,6 +934,37 @@ body.theme-dark .footer-end {
   padding: 0;
 }
 .awake-quiet:hover { color: var(--fg); }
+.awake-tip {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 8px);
+  z-index: 8;
+  width: 220px;
+  margin: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--divider);
+  border-radius: 9px;
+  background: var(--bg-elev);
+  color: var(--fg-dim);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+  text-align: center;
+  text-wrap: balance;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateX(-50%) translateY(3px);
+}
+.awake-quiet:hover .awake-tip,
+.awake-quiet:focus-visible .awake-tip {
+  animation: awake-tip-in 90ms ease-out forwards;
+}
+@keyframes awake-tip-in {
+  from { opacity: 0; transform: translateX(-50%) translateY(3px); }
+  to { opacity: 1; transform: translateX(-50%) translateY(0); }
+}
+body.theme-dark .awake-tip { box-shadow: 0 8px 18px rgba(0, 0, 0, 0.28); }
 .awake-tour {
   position: absolute;
   inset: 0;
