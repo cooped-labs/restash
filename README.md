@@ -78,6 +78,7 @@ app had focus — Mail, a terminal, a wallet, a DM.
 | 📎 **Multi-file items** | Stash a set of files; one paste attaches all of them in Finder, Mail, or Slack. |
 | 🪙 **Crypto-aware** | Wallet items show authentic chain badges (BTC, ETH, SOL +7) and middle-truncate long addresses. |
 | 🌗 **Light & dark** | A clean off-white flat design, both modes. |
+| ◎ **Awake** | A timed session that keeps a MacBook awake with the lid closed, for an agent that still has work to do. |
 
 ## How it works
 
@@ -89,6 +90,27 @@ app had focus — Mail, a terminal, a wallet, a DM.
 
 Restash captures the frontmost app before it opens, then re-focuses it and
 posts `⌘V` — so the paste always lands where you meant it to.
+
+## Awake
+
+On a MacBook, **Awake** keeps the machine from sleeping with the lid closed for a time you choose, so an agent can finish work you already started. You set the end time. Closing the lid leaves the session running, and opening the lid leaves it running too. At the deadline Restash turns sleep back on. If the lid is closed and no external display is connected, it then asks macOS to sleep.
+
+Setup asks for your password once. It installs a sudoers rule for exactly two commands: turn system sleep off, and turn it back on (`pmset -a disablesleep`). The rule is for your user, so any program running as you can use those two commands. A launchd helper checks about once a minute. If Restash quits or crashes, the Mac stays awake until the deadline, and the helper turns sleep back on. The battery floor (default 10%, or 0 to leave the deadline in charge) is checked only while Restash is open.
+
+Put the Mac on a hard, ventilated surface. A closed bag can overheat it, and the timer is not a heat guarantee. [Apple’s ventilation note](https://support.apple.com/en-us/102336).
+
+The menu-bar app also answers a small command line, using the Restash binary:
+
+```bash
+Restash --awake status
+Restash --awake start 90m
+Restash --awake extend 30m
+Restash --awake end
+```
+
+A duration is a number of seconds, or a value like `90m`, `2h`, or `1d`. The shortest session is one minute. The longest is 30 days.
+
+The safety shape — write the session to disk before changing sleep, undo with the lid closed, and treat a missing or conflicting power reading as unknown — follows the public behavior of [Insomnia](https://github.com/krishhgg/Insomnia) (MIT). The Restash implementation is original, and Restash stays AGPL-3.0-or-later. Awake is the timed sleep session only. Brightness, audio, Low Power Mode, a private screen lock, and freezing other apps are outside this feature.
 
 ## Item types
 

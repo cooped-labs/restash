@@ -64,6 +64,7 @@
   <!-- Menu-bar dropdown footer (list mode only) -->
   <footer id="dropdownFooter" class="dropdown-footer hidden">
     <button class="footer-btn" data-act="new">＋ New</button>
+    <button class="footer-btn hidden" data-act="awake" id="awakeBtn" title="Keep this Mac awake">Awake</button>
     <div class="footer-spacer"></div>
     <button class="footer-btn icon-only" data-act="theme" id="themeToggle" title="Toggle dark mode">☾</button>
     <button class="footer-btn icon-only" data-act="settings" title="Settings (⌘,)">⚙</button>
@@ -288,6 +289,20 @@
       <div class="modal-footer">
         <div class="spacer"></div>
         <button id="qrCloseBtn" class="btn primary" data-close="qr">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Awake session — macOS lid-closed keep-awake. Hidden until status says supported. -->
+  <div id="awakeBackdrop" class="backdrop hidden">
+    <div class="modal awake-modal">
+      <div class="modal-header">Awake</div>
+      <div class="modal-body" id="awakeBody"></div>
+      <div class="modal-footer">
+        <button id="awakeRemoveBtn" class="btn ghost hidden" type="button">Remove setup</button>
+        <div class="spacer"></div>
+        <button id="awakeCloseBtn" class="btn ghost" type="button">Close</button>
+        <button id="awakePrimaryBtn" class="btn primary" type="button">Start</button>
       </div>
     </div>
   </div>

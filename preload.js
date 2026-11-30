@@ -84,4 +84,17 @@ contextBridge.exposeInMainWorld('restash', {
   // Live GitHub star count for the ★ footer button / Support card.
   getStars: () => ipcRenderer.invoke('github:stars'),
   quit: () => ipcRenderer.invoke('app:quit'),
+
+  // Awake — timed lid-closed sessions. macOS only; other platforms get
+  // { supported: false } and the button stays hidden.
+  awakeStatus: () => ipcRenderer.invoke('awake:status'),
+  awakeSetup: () => ipcRenderer.invoke('awake:setup'),
+  awakeStart: (seconds) => ipcRenderer.invoke('awake:start', seconds),
+  awakeExtend: (seconds) => ipcRenderer.invoke('awake:extend', seconds),
+  awakeEnd: () => ipcRenderer.invoke('awake:end'),
+  awakeConfig: (partial) => ipcRenderer.invoke('awake:config', partial),
+  awakeRemoveSetup: () => ipcRenderer.invoke('awake:remove-setup'),
+  awakePanel: (open) => ipcRenderer.invoke('awake:panel', !!open),
+  onAwakeStatus: (cb) => ipcRenderer.on('awake:status', (_e, status) => cb(status)),
+  onOpenAwake: (cb) => ipcRenderer.on('open:awake', cb),
 });

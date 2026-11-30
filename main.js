@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, clipboard, shell, screen, globalShortcut, systemPreferences, dialog } = require('electron');
+const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, clipboard, shell, screen, globalShortcut, systemPreferences, dialog, powerSaveBlocker, powerMonitor } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const { execFile, execFileSync } = require('node:child_process');
@@ -10,6 +10,31 @@ const QRCode = require('qrcode');
 // is OS-agnostic and the zero-install bundling policy is enforced in one place.
 // See platform/interface.md and docs/windows-linux-port.md.
 const platform = require('./platform');
+const { parseAwakeArgv, queryRunningApp } = require('./awake/cli');
+const { formatCountdown } = require('./awake/parse');
+
+// `Restash --awake …` drives the session the menu bar shows. A running copy
+// answers over a socket; this process exits instead of becoming a second app.
+const awakeLaunchCommand = parseAwakeArgv(process.argv);
+if (awakeLaunchCommand && awakeLaunchCommand.error) {
+  console.error(awakeLaunchCommand.line);
+  process.exit(1);
+}
+if (awakeLaunchCommand && process.platform !== 'darwin') {
+  console.error('Awake is a macOS feature.');
+  process.exit(1);
+}
+if (awakeLaunchCommand) {
+  try {
+    const remote = queryRunningApp(awakeLaunchCommand);
+    if (remote && remote.reached) {
+      if (remote.line) process.stdout.write(`${remote.line}\n`);
+      process.exit(remote.code || 0);
+    }
+  } catch (err) {
+    console.error(`[Restash] Awake command could not reach a running copy: ${err.message}`);
+  }
+}
 
 // Single-instance lock — Restash is a menu-bar singleton. A second launch must
 // NOT spin up a rival instance: duplicates race on settings.json (theme flips)
@@ -17,6 +42,10 @@ const platform = require('./platform');
 // lock, this process is a redundant duplicate — quit hard before any tray,
 // window, or settings write happens. The original instance gets 'second-instance'.
 if (!app.requestSingleInstanceLock()) {
+  if (awakeLaunchCommand) {
+    console.error('Restash is open, but the Awake command could not reach it.');
+    process.exit(1);
+  }
   app.quit();
   process.exit(0);
 }
@@ -27,6 +56,34 @@ if (!app.requestSingleInstanceLock()) {
 
 let tray = null;
 let win = null;
+let awakeService = null;
+let awakeQuitBypass = false;
+let awakeBlocker = null;
+
+function applyAwakeChrome(status) {
+  if (!status) return;
+  if (tray && process.platform === 'darwin') {
+    if (status.phase === 'active' && status.remainingSec != null) {
+      const label = formatCountdown(status.remainingSec);
+      tray.setTitle(` ${label}`);
+      tray.setToolTip(`Restash Awake · ${label} left`);
+    } else if (status.phase === 'blocked') {
+      tray.setTitle(' Restash');
+      tray.setToolTip('Restash · Awake needs attention');
+    } else {
+      tray.setTitle(' Restash');
+      tray.setToolTip('Restash');
+    }
+  }
+  const hold = status.phase === 'active' || status.phase === 'starting' || status.phase === 'ending';
+  if (hold && awakeBlocker == null) {
+    try { awakeBlocker = powerSaveBlocker.start('prevent-app-suspension'); } catch { /* older hosts */ }
+  } else if (!hold && awakeBlocker != null) {
+    try { powerSaveBlocker.stop(awakeBlocker); } catch { /* already stopped */ }
+    awakeBlocker = null;
+  }
+  if (win && !win.isDestroyed()) win.webContents.send('awake:status', status);
+}
 
 const STORE_FILE = path.join(app.getPath('userData'), 'items.json');
 const SETTINGS_FILE = path.join(app.getPath('userData'), 'settings.json');
@@ -1437,6 +1494,7 @@ app.whenReady().then(() => {
     { label: 'Open Restash', click: togglePopover },
     { type: 'separator' },
     { label: 'Decode QR…', click: () => decodeQRAndShowPreview() },
+    ...(isMac ? [{ label: 'Awake…', click: () => { togglePopover(); setTimeout(() => win?.webContents.send('open:awake'), 160); } }] : []),
     { type: 'separator' },
     { label: 'Settings…', accelerator: isMac ? 'Cmd+,' : undefined, click: () => { togglePopover(); setTimeout(() => win?.webContents.send('open:settings'), 120); } },
     { label: 'Check for Updates…', click: () => win?.webContents.send('open:updates') },
@@ -1452,6 +1510,27 @@ app.whenReady().then(() => {
   // menu on Win/Linux (mac uses left-click for the popover, menu via the icon).
   tray.on('click', togglePopover);
   tray.on('right-click', () => tray.popUpContextMenu(buildContextMenu()));
+
+  if (isMac) {
+    const { createProductionService } = require('./awake/darwin');
+    awakeService = createProductionService({
+      dir: path.join(app.getPath('userData'), 'awake'),
+      bundleScript: path.join(__dirname, 'awake', 'recover.sh'),
+      onStatus: applyAwakeChrome,
+    });
+    awakeService.init().then((status) => {
+      applyAwakeChrome(status);
+      if (!awakeLaunchCommand) return null;
+      return awakeService.handleCommand(awakeLaunchCommand).then((result) => {
+        if (result && result.line) console.log(result.line);
+      });
+    }).catch((err) => {
+      console.error('[Restash] Awake failed to start:', err && err.message ? err.message : err);
+    });
+    powerMonitor.on('resume', () => {
+      if (awakeService) awakeService.powerTick().catch(() => {});
+    });
+  }
 
   // No-tray fallback (e.g. GNOME without AppIndicator): never tell the user to
   // install an extension. Instead the global-hotkey numpad is the primary
@@ -2286,6 +2365,45 @@ end if`;
   // The add/edit-item modal needs more room than the list. While it's open,
   // grow the window to SIZE_EDITOR — but never below the user's current list
   // size — then restore the focused mode's size on close.
+  ipcMain.handle('awake:status', () => (
+    awakeService ? awakeService.getStatus() : { supported: false }
+  ));
+  ipcMain.handle('awake:setup', async () => {
+    if (!awakeService) return { ok: false, supported: false, message: 'Awake runs on macOS.' };
+    // The admin password dialog steals focus. Without this the popover hides
+    // out from under the prompt.
+    suppressBlurHideUntil = Date.now() + 3 * 60_000;
+    try { return await awakeService.setup(); }
+    finally { suppressBlurHideUntil = 0; }
+  });
+  ipcMain.handle('awake:start', (_e, seconds) => (
+    awakeService ? awakeService.startSession(seconds) : { ok: false, message: 'Awake runs on macOS.' }
+  ));
+  ipcMain.handle('awake:extend', (_e, seconds) => (
+    awakeService ? awakeService.extendSession(seconds) : { ok: false, message: 'Awake runs on macOS.' }
+  ));
+  ipcMain.handle('awake:end', () => (
+    awakeService ? awakeService.endSession('user') : { ok: true, allowQuit: true, line: 'idle' }
+  ));
+  ipcMain.handle('awake:config', (_e, partial) => (
+    awakeService ? awakeService.setConfig(partial || {}) : { ok: false, message: 'Awake runs on macOS.' }
+  ));
+  ipcMain.handle('awake:remove-setup', () => (
+    awakeService ? awakeService.removeSetup() : { ok: false, message: 'Awake runs on macOS.' }
+  ));
+  ipcMain.handle('awake:panel', (_e, open) => {
+    if (!win) return;
+    const base = cardSize(currentMode === 'grid' ? 'grid' : 'list');
+    const size = open
+      ? { width: Math.max(base.width, 340), height: Math.max(base.height, 560) }
+      : base;
+    const cur = win.getBounds();
+    const width = size.width + SHADOW_PAD * 2;
+    const height = size.height + SHADOW_PAD * 2;
+    const x = currentMode === 'grid' ? cur.x : (cur.x + cur.width - width);
+    win.setBounds({ x, y: cur.y, width, height }, false);
+  });
+
   ipcMain.handle('editor:window', (_e, open) => {
     if (!win) return;
     let size;
@@ -2478,6 +2596,27 @@ end if`;
   // !onboarded, above). We intentionally do NOT auto-open the popover on
   // launch: it was unguarded and popped open on every cold start of this
   // background menu-bar app, which is unwanted for established users.
+});
+
+app.on('before-quit', (event) => {
+  if (awakeQuitBypass || !awakeService) return;
+  event.preventDefault();
+  awakeService.endSession('quit').then((result) => {
+    if (result && result.allowQuit) {
+      awakeQuitBypass = true;
+      app.quit();
+      return;
+    }
+    const detail = (result && result.message) || 'Sleep could not be turned back on, so Restash stayed open.';
+    dialog.showMessageBox({
+      type: 'warning',
+      buttons: ['OK'],
+      message: 'Awake could not turn sleep back on',
+      detail,
+    }).catch(() => {});
+  }).catch((err) => {
+    dialog.showErrorBox('Awake', err && err.message ? err.message : String(err));
+  });
 });
 
 app.on('will-quit', () => {

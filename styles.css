@@ -617,6 +617,101 @@ body.theme-dark .modal { box-shadow: 0 16px 40px rgba(0,0,0,0.55); }
 #editorBackdrop .modal { width: 320px; }
 #editorBackdrop .modal-body { max-height: 392px; }
 
+.awake-modal { width: 320px; }
+#awakeBackdrop .modal-body { max-height: 460px; }
+.awake-note {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--fg-dim);
+  background: var(--bg-elev);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+.awake-note strong { color: var(--fg); font-weight: 600; }
+.awake-link {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--fg);
+  font: inherit;
+  font-size: 11px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.awake-count {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  text-align: center;
+  color: var(--fg);
+}
+.awake-until {
+  text-align: center;
+  font-size: 11px;
+  color: var(--fg-muted);
+  margin-top: -4px;
+}
+.awake-presets { display: flex; gap: 6px; }
+.awake-presets button {
+  flex: 1;
+  font: inherit;
+  font-size: 11.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  border: 1px solid var(--divider);
+  background: var(--bg-elev);
+  color: var(--fg-dim);
+  border-radius: 8px;
+  padding: 7px 0;
+  cursor: pointer;
+}
+.awake-presets button.on {
+  background: var(--tint);
+  border-color: transparent;
+  color: var(--tint-fg);
+  font-weight: 600;
+}
+.awake-custom {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.awake-custom input {
+  width: 64px;
+  font: inherit;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--divider);
+  background: var(--bg);
+  color: var(--fg);
+}
+.awake-custom span { color: var(--fg-muted); font-size: 11px; }
+.awake-status {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--fg-dim);
+}
+.awake-status.bad { color: var(--red); }
+.hold-end { position: relative; overflow: hidden; width: 100%; color: var(--red); }
+.hold-end.holding::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 0;
+  background: rgba(201, 48, 48, 0.16);
+  animation: awake-hold 0.6s linear forwards;
+}
+@keyframes awake-hold { from { width: 0; } to { width: 100%; } }
+.footer-btn.awake-live {
+  color: var(--green);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
 .modal-footer { padding: 8px 12px; border-top: 1px solid var(--divider); display: flex; gap: 6px; align-items: center; }
 
 /* ===================== Update available card ===================== */

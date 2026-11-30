@@ -3362,6 +3362,7 @@ function wire() {
     if (!btn) return;
     const act = btn.dataset.act;
     if (act === 'new') return openEditor(null);
+    if (act === 'awake') return openAwake();
     if (act === 'theme') return toggleTheme();
     if (act === 'settings') return openSettings();
     if (act === 'updates') return handleUpdatesCheck();
@@ -3372,6 +3373,7 @@ function wire() {
   // Right-click tray menu items relay to renderer through these IPC events.
   window.restash.onOpenSettings(() => openSettings());
   window.restash.onOpenUpdates(() => handleUpdatesCheck());
+  window.restash.onOpenAwake?.(() => openAwake());
 
   // Main process tells us which mode to render before each show.
   window.restash.onModeSet((mode) => applyMode(mode));
@@ -3471,6 +3473,7 @@ function wire() {
     const editorOpen = !editorBackdrop.classList.contains('hidden');
     const qrOpen = !qrBackdrop.classList.contains('hidden');
     const settingsOpen = !settingsBackdrop.classList.contains('hidden');
+    const awakeOpen = $('awakeBackdrop') && !$('awakeBackdrop').classList.contains('hidden');
     const updateOpen = updateBackdrop && !updateBackdrop.classList.contains('hidden');
     const starOpen = starBackdrop && !starBackdrop.classList.contains('hidden');
 
@@ -3509,12 +3512,13 @@ function wire() {
       else if (updateOpen) closeUpdateCard();
       else if (editorOpen) closeEditor();
       else if (qrOpen) closeQR();
+      else if (awakeOpen) closeAwake();
       else if (settingsOpen) closeSettings();
       else window.restash.hideWindow();
       return;
     }
 
-    if (editorOpen || qrOpen || settingsOpen || updateOpen || starOpen) return;
+    if (editorOpen || qrOpen || settingsOpen || awakeOpen || updateOpen || starOpen) return;
 
     if (e.metaKey && e.key === ',') {
       e.preventDefault();
@@ -3606,7 +3610,9 @@ function wire() {
     // Always summon to a clean state. If a modal (Settings / Editor / QR) was
     // left open when the popover last auto-hid on blur, it would otherwise
     // still be on top — making the hotkey look like it "opens Settings".
+    const awakeWasOpen = $('awakeBackdrop') && !$('awakeBackdrop').classList.contains('hidden');
     document.querySelectorAll('.backdrop').forEach((b) => b.classList.add('hidden'));
+    if (awakeWasOpen) window.restash.awakePanel?.(false);
     state.search = '';
     searchEl.value = '';
     state.selectedId = null;
@@ -3625,6 +3631,273 @@ function wire() {
   // Apply the initial mode so the correct UI shell is shown before any
   // mode:set event arrives from main.
   applyMode('list');
+}
+
+// ---------- Awake (macOS lid-closed sessions) ----------
+const AWAKE_PRESETS = [[1800, '30m'], [3600, '1h'], [7200, '2h'], [14400, '4h']];
+let awakeStatus = null;
+let awakeSeconds = 3600;
+let awakeDefaultApplied = false;
+let awakeViewKey = '';
+let awakeHoldTimer = null;
+let awakeBusy = false;
+
+function formatAwakeLeft(totalSec) {
+  const s = Math.max(0, Math.floor(Number(totalSec) || 0));
+  const days = Math.floor(s / 86400);
+  const hours = Math.floor((s % 86400) / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = s % 60;
+  const pad = (n) => String(n).padStart(2, '0');
+  if (days > 0) return `${days}d ${hours}h`;
+  if (hours > 0) return `${hours}:${pad(mins)}:${pad(secs)}`;
+  return `${mins}:${pad(secs)}`;
+}
+
+function awakeReady(status) {
+  return !!(status && status.setup && status.setup.sudoers && status.setup.agent);
+}
+
+function awakeKey(status) {
+  if (!status || !status.supported) return 'off';
+  const setup = status.setup || {};
+  return [status.phase, setup.sudoers ? 1 : 0, setup.agent ? 1 : 0, status.message || ''].join('|');
+}
+
+function takeAwakeStatus(status) {
+  awakeStatus = status || { supported: false };
+  if (!awakeDefaultApplied && awakeStatus.defaultSeconds) {
+    awakeSeconds = awakeStatus.defaultSeconds;
+    awakeDefaultApplied = true;
+  }
+  renderAwake();
+}
+
+function renderAwakeButton() {
+  const btn = $('awakeBtn');
+  if (!btn) return;
+  const status = awakeStatus;
+  if (!status || !status.supported) {
+    btn.classList.add('hidden');
+    return;
+  }
+  btn.classList.remove('hidden');
+  const live = status.phase === 'active' && status.remainingSec != null;
+  btn.classList.toggle('awake-live', !!live);
+  btn.textContent = live ? formatAwakeLeft(status.remainingSec) : (status.phase === 'blocked' ? 'Awake' : 'Awake');
+  if (status.phase === 'blocked') btn.title = status.message || 'Awake needs attention';
+  else if (live) btn.title = 'Awake session';
+  else btn.title = 'Keep this Mac awake';
+}
+
+function renderAwake() {
+  renderAwakeButton();
+  const backdrop = $('awakeBackdrop');
+  if (!backdrop || backdrop.classList.contains('hidden')) return;
+  const key = awakeKey(awakeStatus);
+  if (key !== awakeViewKey) {
+    awakeViewKey = key;
+    paintAwakeBody();
+  } else {
+    const count = $('awakeCount');
+    if (count && awakeStatus && awakeStatus.remainingSec != null) {
+      count.textContent = formatAwakeLeft(awakeStatus.remainingSec);
+    }
+  }
+  paintAwakeFooter();
+}
+
+function paintAwakeBody() {
+  const host = $('awakeBody');
+  const status = awakeStatus || {};
+  if (!host) return;
+  const ready = awakeReady(status);
+  const note = `
+    <div class="awake-note">
+      Keep this Mac awake with the lid closed while an agent works. You set the end time.
+      Closing the lid does not end the session, and opening it does not either.
+      <br><br>
+      Use a hard, ventilated surface. A closed bag can overheat the machine, and a timer is not a heat guarantee.
+      <button type="button" class="awake-link" data-awake-vent>Apple’s ventilation note</button>
+    </div>`;
+  if (status.phase === 'blocked') {
+    host.innerHTML = `${note}<div class="awake-status bad">${escapeHtml(status.message || 'Awake needs attention before it can change sleep.')}</div>`;
+    return;
+  }
+  if (status.phase === 'active') {
+    const until = status.endsAt
+      ? new Date(status.endsAt * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+      : '';
+    host.innerHTML = `
+      ${note}
+      <div class="awake-count" id="awakeCount">${escapeHtml(formatAwakeLeft(status.remainingSec))}</div>
+      <div class="awake-until">Sleep stays off until ${escapeHtml(until)}</div>
+      <div class="awake-presets">
+        <button type="button" data-awake-extend="1800">+30m</button>
+        <button type="button" data-awake-extend="3600">+1h</button>
+      </div>
+      <button type="button" class="btn hold-end" id="awakeHold">Hold to end</button>
+      <div class="awake-status">On battery, Restash ends the session at ${escapeHtml(String(status.batteryEndPercent))}% while it is open. If Restash quits or crashes, the Mac stays awake until this deadline, then the helper turns sleep back on.</div>`;
+    return;
+  }
+  if (status.phase === 'starting' || status.phase === 'ending') {
+    host.innerHTML = `${note}<div class="awake-status">${status.phase === 'starting' ? 'Checking that sleep stays off…' : 'Turning sleep back on…'}</div>`;
+    return;
+  }
+  if (!ready) {
+    host.innerHTML = `
+      ${note}
+      <div class="awake-status">Setup asks for your password once. It allows only two commands: turn system sleep off, and turn it back on. Any program running as you can use those commands too. A helper then checks once a minute, so a crash still turns sleep back on when the session is over.</div>`;
+    return;
+  }
+  const presets = AWAKE_PRESETS.map(([sec, label]) => {
+    const on = !awakeCustomActive() && awakeSeconds === sec ? ' on' : '';
+    return `<button type="button" data-awake-seconds="${sec}" class="${on.trim()}">${label}</button>`;
+  }).join('');
+  host.innerHTML = `
+    ${note}
+    <div class="awake-presets">${presets}</div>
+    <div class="awake-custom">
+      <input id="awakeHours" type="number" min="0" max="720" value="0" aria-label="Hours" />
+      <span>h</span>
+      <input id="awakeMinutes" type="number" min="0" max="59" value="0" aria-label="Minutes" />
+      <span>m</span>
+    </div>
+    <label class="field">
+      <span>End on battery at</span>
+      <div class="awake-custom">
+        <input id="awakeBattery" type="number" min="0" max="50" value="${Number(status.batteryEndPercent) || 0}" aria-label="Battery percent" />
+        <span>percent. 0 leaves the deadline in charge.</span>
+      </div>
+    </label>
+    <div class="awake-status">That battery check runs only while Restash is open.</div>`;
+}
+
+function awakeCustomActive() {
+  const hours = $('awakeHours');
+  const mins = $('awakeMinutes');
+  if (!hours || !mins) return false;
+  return (Number(hours.value) || 0) + (Number(mins.value) || 0) > 0;
+}
+
+function paintAwakeFooter() {
+  const status = awakeStatus || {};
+  const primary = $('awakePrimaryBtn');
+  const remove = $('awakeRemoveBtn');
+  if (remove) {
+    const showRemove = status.phase === 'idle' && status.setup && (status.setup.sudoers || status.setup.agent);
+    remove.classList.toggle('hidden', !showRemove);
+  }
+  if (!primary) return;
+  primary.disabled = !!awakeBusy || status.phase === 'starting' || status.phase === 'ending' || status.phase === 'blocked' || status.phase === 'active';
+  if (status.phase === 'active') primary.textContent = 'Running';
+  else if (status.phase === 'starting' || status.phase === 'ending' || awakeBusy) primary.textContent = 'Working…';
+  else if (status.phase === 'blocked') primary.textContent = 'Unavailable';
+  else if (!awakeReady(status)) primary.textContent = 'Set up Awake';
+  else primary.textContent = 'Start';
+}
+
+function openAwake() {
+  const backdrop = $('awakeBackdrop');
+  if (!backdrop || !awakeStatus || !awakeStatus.supported) return;
+  awakeViewKey = '';
+  backdrop.classList.remove('hidden');
+  window.restash.awakePanel?.(true);
+  renderAwake();
+}
+
+function closeAwake() {
+  cancelAwakeHold();
+  $('awakeBackdrop')?.classList.add('hidden');
+  window.restash.awakePanel?.(false);
+  focusSearch();
+}
+
+function cancelAwakeHold() {
+  if (awakeHoldTimer) clearTimeout(awakeHoldTimer);
+  awakeHoldTimer = null;
+  $('awakeHold')?.classList.remove('holding');
+}
+
+async function runAwake(action) {
+  if (awakeBusy) return;
+  awakeBusy = true;
+  paintAwakeFooter();
+  try {
+    const result = await action();
+    if (result && result.supported === false) return;
+    if (result && result.ok === false && result.message) toast(result.message);
+  } catch (err) {
+    toast(err && err.message ? err.message : 'Awake failed');
+  } finally {
+    awakeBusy = false;
+    try { takeAwakeStatus(await window.restash.awakeStatus()); } catch { paintAwakeFooter(); }
+  }
+}
+
+function wireAwake() {
+  const body = $('awakeBody');
+  if (!body || body.dataset.wired) return;
+  body.dataset.wired = '1';
+  body.addEventListener('click', (e) => {
+    if (e.target.closest('[data-awake-vent]')) {
+      window.restash.openExternal('https://support.apple.com/en-us/102336');
+      return;
+    }
+    const extend = e.target.closest('[data-awake-extend]');
+    if (extend) {
+      runAwake(() => window.restash.awakeExtend(Number(extend.dataset.awakeExtend)));
+      return;
+    }
+    const preset = e.target.closest('[data-awake-seconds]');
+    if (!preset) return;
+    awakeSeconds = Number(preset.dataset.awakeSeconds);
+    const hours = $('awakeHours');
+    const mins = $('awakeMinutes');
+    if (hours) hours.value = '0';
+    if (mins) mins.value = '0';
+    body.querySelectorAll('[data-awake-seconds]').forEach((btn) => {
+      btn.classList.toggle('on', Number(btn.dataset.awakeSeconds) === awakeSeconds);
+    });
+  });
+  body.addEventListener('input', (e) => {
+    if (e.target.id === 'awakeHours' || e.target.id === 'awakeMinutes') {
+      const hours = Number($('awakeHours')?.value) || 0;
+      const mins = Number($('awakeMinutes')?.value) || 0;
+      const sec = hours * 3600 + mins * 60;
+      if (sec >= 60) {
+        awakeSeconds = sec;
+        body.querySelectorAll('[data-awake-seconds]').forEach((btn) => btn.classList.remove('on'));
+      }
+    }
+    if (e.target.id === 'awakeBattery') {
+      const n = Number(e.target.value);
+      if (Number.isInteger(n) && n >= 0 && n <= 50) {
+        window.restash.awakeConfig({ batteryEndPercent: n }).catch(() => {});
+      }
+    }
+  });
+  body.addEventListener('pointerdown', (e) => {
+    const hold = e.target.closest('#awakeHold');
+    if (!hold) return;
+    cancelAwakeHold();
+    hold.classList.add('holding');
+    awakeHoldTimer = setTimeout(() => {
+      awakeHoldTimer = null;
+      runAwake(() => window.restash.awakeEnd());
+    }, 600);
+  });
+  window.addEventListener('pointerup', cancelAwakeHold);
+  window.addEventListener('pointercancel', cancelAwakeHold);
+  $('awakeCloseBtn')?.addEventListener('click', closeAwake);
+  $('awakeBackdrop')?.addEventListener('click', (e) => {
+    if (e.target === $('awakeBackdrop')) closeAwake();
+  });
+  $('awakePrimaryBtn')?.addEventListener('click', () => {
+    if (!awakeReady(awakeStatus)) return runAwake(() => window.restash.awakeSetup());
+    return runAwake(() => window.restash.awakeStart(awakeSeconds));
+  });
+  $('awakeRemoveBtn')?.addEventListener('click', () => runAwake(() => window.restash.awakeRemoveSetup()));
 }
 
 // ---------- boot ----------
@@ -3731,6 +4004,9 @@ function wire() {
   }
 
   wire();
+  wireAwake();
+  try { takeAwakeStatus(await window.restash.awakeStatus()); } catch { renderAwakeButton(); }
+  window.restash.onAwakeStatus?.((status) => takeAwakeStatus(status));
   updateHintBar();
   await refreshAccessUI();
   render();
