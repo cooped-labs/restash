@@ -97,4 +97,15 @@ contextBridge.exposeInMainWorld('restash', {
   awakePanel: (open) => ipcRenderer.invoke('awake:panel', !!open),
   onAwakeStatus: (cb) => ipcRenderer.on('awake:status', (_e, status) => cb(status)),
   onOpenAwake: (cb) => ipcRenderer.on('open:awake', cb),
+
+  // Memory page — live readings plus Quit / Force Quit. macOS only.
+  memoryStatus: () => ipcRenderer.invoke('memory:status'),
+  memoryClean: () => ipcRenderer.invoke('memory:clean'),
+  memoryAuto: (bytes) => ipcRenderer.invoke('memory:auto', bytes),
+  memoryQuit: (rowId) => ipcRenderer.invoke('memory:quit', rowId),
+  memoryForceQuit: (rowId) => ipcRenderer.invoke('memory:force-quit', rowId),
+  onMemoryHotkey: (cb) => ipcRenderer.on('memory:hotkey', () => cb()),
+  onMemoryAuto: (cb) => ipcRenderer.on('memory:auto-result', (_e, result) => cb(result)),
+  setCleanHotkey: (accel) => ipcRenderer.invoke('cleanHotkey:set', accel),
+  resetCleanHotkey: () => ipcRenderer.invoke('cleanHotkey:reset'),
 });

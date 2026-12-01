@@ -393,6 +393,8 @@ const state = {
   selectedId: null,
   draggingId: null,
   hotkey: 'Control+Command+S',
+  cleanHotkey: 'Command+R',
+  memoryAutoBytes: 0,
   mode: 'list', // 'list' (tray dropdown) | 'grid' (cursor numpad)
   // One shared active-stash index — the menu dropdown and the cursor numpad
   // are two views of the SAME stash, so selecting a stash in one carries to
@@ -458,6 +460,11 @@ function eventToAccelerator(e) {
 
   parts.push(key);
   return parts.join('+');
+}
+
+function eventMatchesAccel(e, accel) {
+  const captured = eventToAccelerator(e);
+  return !!captured && captured === accel;
 }
 
 function validateAccelerator(accel) {
@@ -3143,11 +3150,33 @@ const settingsBackdrop = $('settingsBackdrop');
 let recording = false;
 let recordedAccel = null;
 
-function openSettings() {
+function showSettingsTab(name) {
+  const tab = name === 'memory' ? 'memory' : 'general';
+  if (tab !== 'memory') stopCleanRecording();
+  if (tab !== 'general') {
+    stopRecording();
+    stopQRRecording();
+  }
+  for (const btn of document.querySelectorAll('[data-settings-tab]')) {
+    const on = btn.dataset.settingsTab === tab;
+    btn.classList.toggle('on', on);
+    btn.setAttribute('aria-selected', on ? 'true' : 'false');
+  }
+  $('settingsPaneGeneral')?.classList.toggle('hidden', tab !== 'general');
+  $('settingsPaneMemory')?.classList.toggle('hidden', tab !== 'memory');
+  const body = settingsBackdrop?.querySelector('.modal-body');
+  if (body) body.scrollTop = 0;
+}
+
+function openSettings(tab) {
+  showSettingsTab(tab === 'memory' ? 'memory' : 'general');
   setHotkeyDisplay(state.hotkey);
   setQRHotkeyDisplay(state.qrHotkey);
+  setCleanHotkeyDisplay(state.cleanHotkey);
   hideHotkeyStatus();
   hideQRHotkeyStatus();
+  hideCleanHotkeyStatus();
+  paintAuto(state.memoryAutoBytes);
   renderSizePresets('list');
   renderSizePresets('grid');
   renderClipHistorySeg();
@@ -3167,6 +3196,7 @@ function renderClipHistorySeg() {
 function closeSettings() {
   stopRecording();
   stopQRRecording();
+  stopCleanRecording();
   settingsBackdrop.classList.add('hidden');
   focusSearch();
 }
@@ -3253,6 +3283,8 @@ async function resetHotkey() {
 // ---------- QR-decoder hotkey recorder (parallel to the summon one) ----------
 let qrRecording = false;
 let qrRecordedAccel = null;
+let cleanRecording = false;
+let cleanRecordedAccel = null;
 
 function setQRHotkeyDisplay(accel) {
   $('qrHotkeyDisplay').textContent = prettyHotkey(accel);
@@ -3315,6 +3347,78 @@ async function resetQRHotkey() {
   }
 }
 
+function setCleanHotkeyDisplay(accel) {
+  const label = prettyHotkey(accel);
+  const display = $('cleanHotkeyDisplay');
+  if (display) {
+    display.textContent = label;
+    display.classList.remove('recording');
+  }
+}
+function hideCleanHotkeyStatus() { $('cleanHotkeyStatus')?.classList.add('hidden'); }
+function showCleanHotkeyStatus(kind, message) {
+  const el = $('cleanHotkeyStatus');
+  if (!el) return;
+  el.className = `hotkey-status ${kind}`;
+  el.textContent = message;
+  el.classList.remove('hidden');
+}
+function startCleanRecording() {
+  cleanRecording = true;
+  cleanRecordedAccel = null;
+  const display = $('cleanHotkeyDisplay');
+  if (display) {
+    display.textContent = 'Press a combo…';
+    display.classList.add('recording');
+  }
+  const btn = $('cleanHotkeyRecordBtn');
+  if (btn) btn.textContent = 'Cancel';
+  hideCleanHotkeyStatus();
+}
+function stopCleanRecording() {
+  cleanRecording = false;
+  cleanRecordedAccel = null;
+  const btn = $('cleanHotkeyRecordBtn');
+  if (btn) btn.textContent = 'Change…';
+  setCleanHotkeyDisplay(state.cleanHotkey);
+}
+async function commitRecordedCleanHotkey(accel) {
+  if (isSoftWarn(accel)) {
+    const ok = confirm(
+      `${prettyHotkey(accel)} is a common app shortcut. Setting it as the recycle hotkey ` +
+      `will hijack it everywhere on your Mac. Use it anyway?`
+    );
+    if (!ok) { stopCleanRecording(); return; }
+  }
+  const result = await window.restash.setCleanHotkey(accel);
+  if (result.ok) {
+    state.cleanHotkey = result.hotkey;
+    setCleanHotkeyDisplay(state.cleanHotkey);
+    showCleanHotkeyStatus('ok', `Saved. Press ${prettyHotkey(state.cleanHotkey)} anywhere to recycle.`);
+    cleanRecording = false;
+    cleanRecordedAccel = null;
+    const btn = $('cleanHotkeyRecordBtn');
+    if (btn) btn.textContent = 'Change…';
+  } else {
+    showCleanHotkeyStatus('error',
+      result.reason === 'in-use'
+        ? `${prettyHotkey(accel)} is already used by another app or by macOS. Pick another combo.`
+        : `Could not register ${prettyHotkey(accel)}.`
+    );
+    stopCleanRecording();
+  }
+}
+async function resetCleanHotkey() {
+  const result = await window.restash.resetCleanHotkey();
+  if (result.ok) {
+    state.cleanHotkey = result.hotkey;
+    setCleanHotkeyDisplay(state.cleanHotkey);
+    showCleanHotkeyStatus('ok', `Reset to default ${prettyHotkey(state.cleanHotkey)}.`);
+  } else {
+    showCleanHotkeyStatus('error', 'Could not register the default recycle hotkey.');
+  }
+}
+
 async function refreshAccessUI(prompt = false) {
   try {
     accessGranted = await window.restash.checkAccessibility(prompt);
@@ -3366,6 +3470,11 @@ function wire() {
     if (act === 'theme') return toggleTheme();
     if (act === 'settings') return openSettings();
     if (act === 'updates') return handleUpdatesCheck();
+  });
+
+  // Star and quit stay on the brand bar, which is visible on Stash and Memory.
+  $('brandbar')?.addEventListener('click', (e) => {
+    const act = e.target.closest('[data-act]')?.dataset.act;
     if (act === 'star') return openStarCard();
     if (act === 'quit') return window.restash.quit();
   });
@@ -3424,6 +3533,23 @@ function wire() {
     if (qrRecording) stopQRRecording(); else startQRRecording();
   });
   $('qrHotkeyResetBtn').addEventListener('click', resetQRHotkey);
+  $('cleanHotkeyRecordBtn')?.addEventListener('click', () => {
+    if (cleanRecording) stopCleanRecording(); else startCleanRecording();
+  });
+  $('cleanHotkeyResetBtn')?.addEventListener('click', resetCleanHotkey);
+  for (const btn of document.querySelectorAll('[data-settings-tab]')) {
+    btn.addEventListener('click', () => showSettingsTab(btn.dataset.settingsTab));
+  }
+  window.restash.onMemoryHotkey?.(() => {
+    if (document.body.classList.contains('mode-list')) showMenuPage('memory', true);
+    cleanMemory();
+  });
+  window.restash.onMemoryAuto?.((result) => {
+    if (menuPage === 'memory' && !memoryClearing) {
+      memoryResult((result && result.message) || '');
+      refreshMemory();
+    }
+  });
 
   // Clipboard memory: segmented "Recent items" control + Clear history.
   $('clipHistorySeg')?.addEventListener('click', async (e) => {
@@ -3478,14 +3604,14 @@ function wire() {
     const starOpen = starBackdrop && !starBackdrop.classList.contains('hidden');
 
     // Either hotkey recorder (summon or QR) swallows everything while active.
-    if (recording || qrRecording) {
+    if (recording || qrRecording || cleanRecording) {
       e.preventDefault();
       e.stopPropagation();
-      const slot = qrRecording ? 'qr' : 'summon';
-      const displayEl = slot === 'qr' ? $('qrHotkeyDisplay') : $('hotkeyDisplay');
-      const stopFn   = slot === 'qr' ? stopQRRecording      : stopRecording;
-      const statusFn = slot === 'qr' ? showQRHotkeyStatus   : showHotkeyStatus;
-      const commitFn = slot === 'qr' ? commitRecordedQRHotkey : commitRecordedHotkey;
+      const slot = cleanRecording ? 'clean' : qrRecording ? 'qr' : 'summon';
+      const displayEl = slot === 'clean' ? $('cleanHotkeyDisplay') : slot === 'qr' ? $('qrHotkeyDisplay') : $('hotkeyDisplay');
+      const stopFn   = slot === 'clean' ? stopCleanRecording : slot === 'qr' ? stopQRRecording : stopRecording;
+      const statusFn = slot === 'clean' ? showCleanHotkeyStatus : slot === 'qr' ? showQRHotkeyStatus : showHotkeyStatus;
+      const commitFn = slot === 'clean' ? commitRecordedCleanHotkey : slot === 'qr' ? commitRecordedQRHotkey : commitRecordedHotkey;
 
       if (e.key === 'Escape') { stopFn(); return; }
       if (isModifier(e.key)) {
@@ -3502,7 +3628,9 @@ function wire() {
       if (!v.ok) { statusFn('error', v.message); return; }
       displayEl.textContent = prettyHotkey(accel);
       displayEl.classList.remove('recording');
-      if (slot === 'qr') qrRecordedAccel = accel; else recordedAccel = accel;
+      if (slot === 'clean') cleanRecordedAccel = accel;
+      else if (slot === 'qr') qrRecordedAccel = accel;
+      else recordedAccel = accel;
       commitFn(accel);
       return;
     }
@@ -3520,6 +3648,15 @@ function wire() {
 
     if (editorOpen || qrOpen || settingsOpen || awakeOpen || updateOpen || starOpen) return;
 
+    if (eventMatchesAccel(e, state.cleanHotkey)) {
+      const typing = e.target && e.target.closest && e.target.closest('input, textarea, [contenteditable="true"]');
+      if (!typing) {
+        e.preventDefault();
+        if (document.body.classList.contains('mode-list')) showMenuPage('memory', true);
+        cleanMemory();
+        return;
+      }
+    }
     if (e.metaKey && e.key === ',') {
       e.preventDefault();
       openSettings();
@@ -3625,12 +3762,629 @@ function wire() {
     state.gridPageIdx = 0;
     refreshAccessUI();
     render();
+    showMenuPage('stash', false);
     focusSearch();
   });
 
   // Apply the initial mode so the correct UI shell is shown before any
   // mode:set event arrives from main.
   applyMode('list');
+  wireMenuPager();
+}
+
+// ---------- Memory page (swipe right from the stash list) ----------
+let menuPage = 'stash';
+let memoryTimer = 0;
+let memoryConfirmId = null;
+let memoryActing = false;
+let memoryClearing = false;
+let memorySampleGen = 0;
+let memoryHot = null;
+let memorySnapshot = null;
+let memoryShift = null;
+
+const MEM_LAP_MS = 5200;
+const MEM_AUTO = [
+  { bytes: 0, label: 'Off' },
+  { bytes: 2 * 1024 ** 3, label: '2 GB' },
+  { bytes: 4 * 1024 ** 3, label: '4 GB' },
+  { bytes: 6 * 1024 ** 3, label: '6 GB' },
+];
+
+function paintAuto(bytes) {
+  const root = $('memAuto');
+  if (!root) return;
+  const current = MEM_AUTO.some((choice) => choice.bytes === bytes) ? bytes : 0;
+  for (const btn of root.querySelectorAll('button[data-bytes]')) {
+    btn.classList.toggle('on', Number(btn.dataset.bytes) === current);
+    btn.setAttribute('aria-pressed', btn.classList.contains('on') ? 'true' : 'false');
+  }
+}
+
+function buildAuto() {
+  const root = $('memAuto');
+  if (!root || root.childElementCount) return;
+  for (const choice of MEM_AUTO) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.dataset.bytes = String(choice.bytes);
+    btn.textContent = choice.label;
+    root.appendChild(btn);
+  }
+  paintAuto(state.memoryAutoBytes);
+}
+const MEM_PNG_ICON = /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/;
+const MEM_KINDS = [
+  {
+    id: 'free',
+    label: 'Free',
+    field: 'freeBytes',
+    text: 'Not holding anything. A small free number is normal, because macOS fills spare RAM with cache.',
+  },
+  {
+    id: 'app',
+    label: 'App',
+    field: 'appBytes',
+    text: 'Memory apps are using right now. Quitting an app returns this.',
+  },
+  {
+    id: 'wired',
+    label: 'Wired',
+    field: 'wiredBytes',
+    text: 'Locked by macOS. It cannot be compressed or moved out of RAM.',
+  },
+  {
+    id: 'compressed',
+    label: 'Compressed',
+    field: 'compressedBytes',
+    text: 'App memory squeezed smaller so more can stay in RAM.',
+  },
+  {
+    id: 'cache',
+    label: 'Cache',
+    field: 'cacheBytes',
+    text: 'Files kept ready to reopen. macOS gives this back first.',
+  },
+];
+
+function formatMem(bytes) {
+  if (!Number.isInteger(bytes) || bytes < 0) return '—';
+  const gb = bytes / (1024 ** 3);
+  if (gb >= 10) return `${gb.toFixed(0)} GB`;
+  if (gb >= 1) return `${gb.toFixed(1)} GB`;
+  return `${Math.max(1, Math.round(bytes / (1024 ** 2)))} MB`;
+}
+
+const MEM_SHIFT_FLOOR = 32 * 1024 * 1024;
+
+function breakdownShift(before, after) {
+  if (!before || !after) return null;
+  const shift = {};
+  for (const kind of MEM_KINDS) {
+    const from = before[kind.field];
+    const to = after[kind.field];
+    if (!Number.isInteger(from) || !Number.isInteger(to)) continue;
+    const delta = to - from;
+    if (Math.abs(delta) < MEM_SHIFT_FLOOR) continue;
+    shift[kind.id] = delta;
+  }
+  return Object.keys(shift).length ? shift : null;
+}
+
+function formatShift(bytes) {
+  if (!Number.isInteger(bytes) || bytes === 0) return '';
+  return `${bytes > 0 ? '+' : '−'}${formatMem(Math.abs(bytes))}`;
+}
+
+function showMenuPage(page, animate) {
+  const track = $('menuTrack');
+  const memory = $('memoryPage');
+  const stash = $('stashPage');
+  if (!track || !memory || !stash) return;
+  const listMode = document.body.classList.contains('mode-list');
+  menuPage = page === 'memory' && listMode ? 'memory' : 'stash';
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  track.style.transition = animate && !reduce ? '' : 'none';
+  if (listMode) track.style.transform = menuPage === 'memory' ? 'translateX(0)' : 'translateX(-50%)';
+  memory.inert = menuPage !== 'memory';
+  stash.inert = menuPage === 'memory';
+  memory.toggleAttribute('aria-hidden', menuPage !== 'memory');
+  const jump = $('pageJump');
+  if (jump) {
+    const toMemory = menuPage !== 'memory';
+    jump.textContent = toMemory ? 'Memory' : 'Stash';
+    jump.title = toMemory ? 'Open Memory' : 'Back to Stash';
+    jump.setAttribute('aria-label', jump.title);
+  }
+  if (menuPage === 'memory') {
+    searchEl?.blur();
+    refreshMemory();
+    if (memoryTimer) clearInterval(memoryTimer);
+    memoryTimer = setInterval(refreshMemory, 2000);
+  } else {
+    if (memoryTimer) clearInterval(memoryTimer);
+    memoryTimer = 0;
+  }
+}
+
+async function refreshMemory() {
+  if (menuPage !== 'memory' || memoryActing || memoryClearing) return;
+  if (!window.restash || !window.restash.memoryStatus) return;
+  const gen = ++memorySampleGen;
+  try {
+    const status = await window.restash.memoryStatus();
+    if (gen !== memorySampleGen || memoryClearing || memoryActing || menuPage !== 'memory') return;
+    memorySnapshot = status;
+    paintMemory(status);
+  } catch {
+    if (gen !== memorySampleGen || memoryClearing || menuPage !== 'memory') return;
+    memorySnapshot = { supported: false };
+    paintMemory(memorySnapshot);
+  }
+}
+
+function paintMemory(status) {
+  const stateEl = $('memState');
+  const figure = $('memFigure');
+  const caption = $('memCaption');
+  const fill = $('memFill');
+  const meter = document.querySelector('.mem-meter');
+  const apps = $('memApps');
+  if (!stateEl || !figure || !apps) return;
+  const klass = status && status.classification;
+  const label = klass === 'short' ? 'Short' : klass === 'critical' ? 'Critical' : klass === 'fine' ? 'Fine' : 'Unknown';
+  stateEl.textContent = status && status.supported === false ? 'macOS' : label;
+  stateEl.classList.toggle('is-short', klass === 'short');
+  stateEl.classList.toggle('is-critical', klass === 'critical');
+  const free = status && status.breakdown && status.breakdown.freeBytes;
+  figure.textContent = Number.isInteger(free) && free >= 0
+    ? (free === 0 ? '0 MB' : formatMem(free))
+    : '—';
+  const physical = status && status.physicalBytes;
+  const totalEl = $('memTotal');
+  if (totalEl) totalEl.textContent = Number.isInteger(physical) && physical > 0 ? formatMem(physical) : '';
+  const available = status && status.availableBytes;
+  if (meter) {
+    meter.classList.toggle('is-short', klass === 'short');
+    meter.classList.toggle('is-critical', klass === 'critical');
+  }
+  const known = Number.isInteger(physical) && physical > 0 && Number.isInteger(available);
+  if (known) {
+    const used = Math.max(0, physical - available);
+    if (fill) fill.style.width = `${Math.max(0, Math.min(100, Math.round((used / physical) * 100)))}%`;
+  } else if (fill) {
+    fill.style.width = '0';
+  }
+  const splitOn = paintMemorySplit(status);
+  $('memoryPage')?.classList.toggle('has-breakdown', splitOn);
+  if (caption) {
+    caption.hidden = splitOn;
+    if (!splitOn) {
+      if (known) caption.textContent = `${formatMem(Math.max(0, physical - available))} in use of ${formatMem(physical)}`;
+      else caption.textContent = status && status.supported === false ? 'Memory runs on a Mac.' : 'Reading this Mac…';
+    }
+  }
+  apps.replaceChildren();
+  const rows = status && Array.isArray(status.rows) ? status.rows : [];
+  if (!rows.length) {
+    const empty = document.createElement('div');
+    empty.className = 'mem-empty';
+    empty.textContent = status && status.supported === false ? '' : 'No other apps are using much memory.';
+    if (empty.textContent) apps.appendChild(empty);
+    return;
+  }
+  const actionable = klass === 'fine' || klass === 'short' || klass === 'critical';
+  for (const row of rows) {
+    apps.appendChild(memoryRow({
+      ...row,
+      canQuit: actionable && row.canQuit,
+      canForceQuit: actionable && row.canForceQuit,
+    }));
+  }
+}
+
+function memoryIconSrc(icon) {
+  return typeof icon === 'string' && MEM_PNG_ICON.test(icon) ? icon : '';
+}
+
+function memoryMonogram(name) {
+  const text = String(name || 'App').trim();
+  const first = Array.from(text)[0] || 'A';
+  return first.toUpperCase();
+}
+
+function paintMemoryExplain() {
+  const explain = $('memExplain');
+  const kinds = $('memKinds');
+  const bar = $('memBar');
+  const hot = memoryHot;
+  if (kinds) {
+    for (const btn of kinds.querySelectorAll('.mem-kind')) {
+      btn.classList.toggle('is-hot', btn.dataset.kind === hot);
+    }
+  }
+  if (bar) {
+    for (const seg of bar.querySelectorAll('.mem-seg')) {
+      seg.classList.toggle('is-hot', seg.dataset.kind === hot);
+    }
+  }
+  const text = $('memExplainText');
+  if (!explain || !text) return;
+  const kind = MEM_KINDS.find((item) => item.id === hot);
+  if (kind) text.textContent = kind.text;
+  explain.classList.toggle('is-open', !!kind);
+}
+
+function memoryKindFocused(kinds) {
+  const active = document.activeElement;
+  if (!active || !kinds || !kinds.contains(active) || !active.classList.contains('mem-kind')) return null;
+  return active.dataset.kind || null;
+}
+
+function buildMemoryKinds(kinds) {
+  for (const kind of MEM_KINDS) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'mem-kind';
+    btn.dataset.kind = kind.id;
+    btn.setAttribute('aria-describedby', 'memExplain');
+    const label = document.createElement('span');
+    label.className = 'mem-kind-label';
+    label.textContent = kind.label;
+    const size = document.createElement('span');
+    size.className = 'mem-kind-size';
+    const delta = document.createElement('span');
+    delta.className = 'mem-kind-delta';
+    btn.append(label, size, delta);
+    btn.addEventListener('pointerenter', () => {
+      memoryHot = kind.id;
+      paintMemoryExplain();
+    });
+    btn.addEventListener('pointerleave', () => {
+      if (memoryHot !== kind.id) return;
+      memoryHot = memoryKindFocused(kinds);
+      paintMemoryExplain();
+    });
+    btn.addEventListener('focus', () => {
+      memoryHot = kind.id;
+      paintMemoryExplain();
+    });
+    btn.addEventListener('blur', () => {
+      if (memoryHot !== kind.id) return;
+      memoryHot = btn.matches(':hover') ? kind.id : null;
+      paintMemoryExplain();
+    });
+    kinds.appendChild(btn);
+  }
+}
+
+function paintMemorySplit(status) {
+  const split = $('memSplit');
+  const bar = $('memBar');
+  const kinds = $('memKinds');
+  const breakdown = status && status.breakdown;
+  if (!split || !bar || !kinds || !breakdown || typeof breakdown !== 'object' || Array.isArray(breakdown)) {
+    if (split) split.hidden = true;
+    memoryHot = null;
+    paintMemoryExplain();
+    return false;
+  }
+  split.hidden = false;
+  let total = 0;
+  for (const kind of MEM_KINDS) {
+    const bytes = breakdown[kind.field];
+    if (Number.isInteger(bytes) && bytes > 0) total += bytes;
+  }
+  bar.replaceChildren();
+  for (const kind of MEM_KINDS) {
+    const bytes = breakdown[kind.field];
+    if (!Number.isInteger(bytes) || bytes <= 0 || total <= 0) continue;
+    const seg = document.createElement('span');
+    seg.className = `mem-seg mem-seg-${kind.id}`;
+    seg.dataset.kind = kind.id;
+    seg.style.flex = `${bytes} 0 0`;
+    seg.style.minWidth = '4px';
+    seg.addEventListener('pointerenter', () => {
+      memoryHot = kind.id;
+      paintMemoryExplain();
+    });
+    seg.addEventListener('pointerleave', () => {
+      if (memoryHot !== kind.id) return;
+      memoryHot = memoryKindFocused(kinds);
+      paintMemoryExplain();
+    });
+    bar.appendChild(seg);
+  }
+  if (!kinds.childElementCount) buildMemoryKinds(kinds);
+  for (const kind of MEM_KINDS) {
+    const size = kinds.querySelector(`[data-kind="${kind.id}"] .mem-kind-size`);
+    const bytes = breakdown[kind.field];
+    if (size) {
+      size.textContent = !Number.isInteger(bytes) || bytes < 0
+        ? '—'
+        : bytes === 0 ? '0 MB' : formatMem(bytes);
+    }
+    const deltaEl = kinds.querySelector(`[data-kind="${kind.id}"] .mem-kind-delta`);
+    if (deltaEl) {
+      const delta = memoryShift && memoryShift[kind.id];
+      const text = formatShift(delta);
+      deltaEl.textContent = text;
+      deltaEl.classList.toggle('is-up', delta > 0);
+      deltaEl.classList.toggle('is-down', delta < 0);
+    }
+  }
+  paintMemoryExplain();
+  return true;
+}
+
+function memoryRow(row) {
+  const el = document.createElement('div');
+  el.className = 'mem-row';
+  if (memoryConfirmId === row.rowId) el.classList.add('is-confirm');
+  const iconSrc = memoryIconSrc(row.icon);
+  if (iconSrc) {
+    const img = document.createElement('img');
+    img.className = 'mem-logo';
+    img.alt = '';
+    img.draggable = false;
+    img.src = iconSrc;
+    el.appendChild(img);
+  } else {
+    const mark = document.createElement('span');
+    mark.className = 'mem-mark';
+    mark.textContent = memoryMonogram(row.name);
+    el.appendChild(mark);
+  }
+  const name = document.createElement('div');
+  name.className = 'mem-name';
+  name.textContent = row.name || 'App';
+  const size = document.createElement('div');
+  size.className = 'mem-size';
+  size.textContent = formatMem(row.rssBytes);
+  const actions = document.createElement('div');
+  actions.className = 'mem-actions';
+  if (memoryConfirmId === row.rowId) {
+    const ask = document.createElement('button');
+    ask.type = 'button';
+    ask.className = 'mem-quit is-danger';
+    ask.textContent = 'Force Quit';
+    ask.addEventListener('click', () => runMemoryAction('force', row));
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'mem-cancel';
+    cancel.textContent = 'Cancel';
+    cancel.addEventListener('click', () => {
+      memoryConfirmId = null;
+      if (memorySnapshot) paintMemory(memorySnapshot);
+    });
+    actions.append(ask, cancel);
+  } else {
+    if (row.canQuit) {
+      const quit = document.createElement('button');
+      quit.type = 'button';
+      quit.className = 'mem-quit';
+      quit.textContent = 'Quit';
+      quit.addEventListener('click', () => runMemoryAction('quit', row));
+      actions.appendChild(quit);
+    }
+    if (row.canForceQuit) {
+      const force = document.createElement('button');
+      force.type = 'button';
+      force.className = 'mem-force';
+      force.textContent = 'Force Quit';
+      force.addEventListener('click', () => {
+        memoryConfirmId = row.rowId;
+        if (memorySnapshot) paintMemory(memorySnapshot);
+      });
+      actions.appendChild(force);
+    }
+  }
+  el.append(name, size);
+  if (actions.childElementCount) el.appendChild(actions);
+  return el;
+}
+
+function memoryResult(text) {
+  const el = $('memResult');
+  if (el) el.textContent = text || '';
+}
+
+async function runMemoryAction(kind, row) {
+  if (memoryActing) return;
+  memoryActing = true;
+  memoryConfirmId = null;
+  memoryResult(kind === 'force' ? 'Force Quit' : 'Quit');
+  const call = kind === 'force' ? window.restash.memoryForceQuit : window.restash.memoryQuit;
+  try {
+    const result = await call(row.rowId);
+    const before = formatMem(result && result.beforeBytes);
+    const after = formatMem(result && result.afterBytes);
+    const measured = result && Number.isInteger(result.beforeBytes) && Number.isInteger(result.afterBytes)
+      ? ` Available ${before} → ${after}.`
+      : '';
+    memoryResult(`${(result && result.message) || 'Done.'}${measured}`);
+  } catch {
+    memoryResult('That did not finish.');
+  } finally {
+    memoryActing = false;
+    refreshMemory();
+  }
+}
+
+async function cleanMemory() {
+  if (memoryActing || memoryClearing) return;
+  if (!window.restash || !window.restash.memoryStatus) return;
+  memoryClearing = true;
+  memoryShift = null;
+  const beforeBreak = memorySnapshot && memorySnapshot.breakdown;
+  const gen = ++memorySampleGen;
+  memoryResult('Recycling…');
+  const btn = $('memClean');
+  const page = $('memoryPage');
+  if (btn) {
+    btn.disabled = true;
+    btn.setAttribute('aria-busy', 'true');
+  }
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (!reduce) {
+    const pager = $('menuPager');
+    if (pager) pager.scrollTop = 0;
+    page?.style.setProperty('--mem-lap', `${MEM_LAP_MS}ms`);
+    page?.classList.add('is-clearing');
+    await new Promise((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(resolve));
+    });
+  }
+  const started = Date.now();
+  let status = { supported: false };
+  let disk = null;
+  try {
+    if (window.restash.memoryClean) {
+      try { disk = await window.restash.memoryClean(); } catch { disk = null; }
+    }
+    try {
+      const mem = await window.restash.memoryStatus();
+      if (mem) status = mem;
+    } catch { /* the result line still reports the clean */ }
+  } catch {
+    status = { supported: false };
+  }
+  try {
+    if (!reduce) {
+      const elapsed = Date.now() - started;
+      const into = elapsed % MEM_LAP_MS;
+      const remain = into === 0 ? 0 : MEM_LAP_MS - into;
+      // Finish the first out-and-back. After that, only coast when the
+      // return is already close, so a finished recycle does not start again.
+      const left = elapsed < MEM_LAP_MS || remain <= 1400 ? remain : 0;
+      if (left > 0) await new Promise((resolve) => setTimeout(resolve, left));
+    }
+    if (gen === memorySampleGen) {
+      memorySnapshot = status;
+      memoryShift = breakdownShift(beforeBreak, status && status.breakdown);
+      paintMemory(status);
+      memoryResult((disk && disk.message) || 'Recycle did not finish.');
+    }
+  } finally {
+    page?.classList.remove('is-clearing');
+    memoryClearing = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.removeAttribute('aria-busy');
+    }
+  }
+}
+
+function wireMenuPager() {
+  const pager = $('menuPager');
+  const track = $('menuTrack');
+  if (!pager || !track) return;
+  let tracking = false;
+  let locked = false;
+  let startX = 0;
+  let startY = 0;
+  let dx = 0;
+
+  function listPager() {
+    return document.body.classList.contains('mode-list') && !document.body.classList.contains('modal-open');
+  }
+
+  pager.addEventListener('pointerdown', (e) => {
+    if (!listPager() || e.button !== 0) return;
+    if (e.target.closest('input, textarea, button, a')) return;
+    tracking = true;
+    locked = false;
+    dx = 0;
+    startX = e.clientX;
+    startY = e.clientY;
+  });
+  pager.addEventListener('pointermove', (e) => {
+    if (!tracking) return;
+    const x = e.clientX - startX;
+    const y = e.clientY - startY;
+    if (!locked) {
+      if (Math.abs(x) < 8 && Math.abs(y) < 8) return;
+      if (Math.abs(y) > Math.abs(x)) { tracking = false; return; }
+      locked = true;
+      pager.setPointerCapture?.(e.pointerId);
+      track.style.transition = 'none';
+    }
+    dx = x;
+    const width = pager.clientWidth || 1;
+    const base = menuPage === 'memory' ? 0 : -width;
+    let next = base + dx;
+    if (next > 0) next *= 0.35;
+    if (next < -width) next = -width + (next + width) * 0.35;
+    track.style.transform = `translateX(${next}px)`;
+  });
+  const end = () => {
+    if (!tracking) return;
+    const wasLocked = locked;
+    const moved = dx;
+    tracking = false;
+    locked = false;
+    if (!wasLocked) return;
+    const width = pager.clientWidth || 1;
+    if (menuPage === 'stash' && moved > width * 0.18) showMenuPage('memory', true);
+    else if (menuPage === 'memory' && moved < -width * 0.18) showMenuPage('stash', true);
+    else showMenuPage(menuPage, true);
+  };
+  pager.addEventListener('pointerup', end);
+  pager.addEventListener('pointercancel', end);
+
+  // A trackpad swipe is a horizontal wheel, not a pointer drag. With macOS
+  // natural scrolling, fingers moving right report a negative deltaX, and
+  // the page to the left (Memory) follows the finger.
+  let wheelX = 0;
+  let wheelAt = 0;
+  let wheelLock = 0;
+  pager.addEventListener('wheel', (e) => {
+    if (!listPager()) return;
+    const now = Date.now();
+    const dx = e.deltaMode === 1 ? e.deltaX * 16 : e.deltaX;
+    const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+    if (now < wheelLock) {
+      if (Math.abs(dx) > Math.abs(dy)) e.preventDefault();
+      return;
+    }
+    if (now - wheelAt > 160) wheelX = 0;
+    wheelAt = now;
+    if (Math.abs(dy) > Math.abs(dx)) {
+      wheelX = 0;
+      return;
+    }
+    wheelX += dx;
+    if (Math.abs(wheelX) < 48) return;
+    e.preventDefault();
+    const direction = wheelX;
+    wheelX = 0;
+    wheelLock = now + 500;
+    if (direction < 0 && menuPage === 'stash') showMenuPage('memory', true);
+    else if (direction > 0 && menuPage === 'memory') showMenuPage('stash', true);
+  }, { passive: false });
+
+  $('pageJump')?.addEventListener('click', () => {
+    if (!listPager()) return;
+    showMenuPage(menuPage === 'memory' ? 'stash' : 'memory', true);
+  });
+  $('memClean')?.addEventListener('click', () => {
+    cleanMemory();
+  });
+  $('memSettings')?.addEventListener('click', () => openSettings('memory'));
+  buildAuto();
+  $('memAuto')?.addEventListener('click', async (e) => {
+    const btn = e.target.closest('button[data-bytes]');
+    if (!btn || !window.restash.memoryAuto) return;
+    const bytes = Number(btn.dataset.bytes);
+    try {
+      const result = await window.restash.memoryAuto(bytes);
+      if (result && result.ok) {
+        state.memoryAutoBytes = result.memoryAutoBytes;
+        paintAuto(state.memoryAutoBytes);
+      }
+    } catch { /* the choice stays where it was */ }
+  });
+  showMenuPage('stash', false);
 }
 
 // ---------- Awake (macOS lid-closed sessions) ----------
@@ -4092,6 +4846,10 @@ function wireAwake() {
     const s = await window.restash.loadSettings();
     state.hotkey   = s.currentHotkey   || s.hotkey   || state.hotkey;
     state.qrHotkey = s.currentQRHotkey || s.qrHotkey || state.qrHotkey || 'Command+Shift+F';
+    state.cleanHotkey = s.currentCleanHotkey || s.cleanHotkey || state.cleanHotkey;
+    state.memoryAutoBytes = Number.isInteger(s.memoryAutoBytes) ? s.memoryAutoBytes : 0;
+    setCleanHotkeyDisplay(state.cleanHotkey);
+    paintAuto(state.memoryAutoBytes);
     state.menuSize    = s.menuSize || null;
     state.gridSize    = s.gridSize || null;
     state.clipHistoryMax = (typeof s.clipboardHistoryMax === 'number') ? s.clipboardHistoryMax : 3;

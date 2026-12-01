@@ -11,6 +11,8 @@ const QRCode = require('qrcode');
 // See platform/interface.md and docs/windows-linux-port.md.
 const platform = require('./platform');
 const { parseAwakeArgv, queryRunningApp } = require('./awake/cli');
+const { createMemoryPanel } = require('./memory/panel');
+const { createAutoClean, normalizeAutoBytes } = require('./memory/auto');
 const { formatCountdown } = require('./awake/parse');
 
 // `Restash --awake …` drives the session the menu bar shows. A running copy
@@ -57,6 +59,7 @@ if (!app.requestSingleInstanceLock()) {
 let tray = null;
 let win = null;
 let awakeService = null;
+let memoryPanel = null;
 let awakeQuitBypass = false;
 let awakeBlocker = null;
 
@@ -106,6 +109,7 @@ const CLIPBOARD_HISTORY_FILE = path.join(app.getPath('userData'), 'clipboard-his
 // Ctrl+Alt+V / Ctrl+Alt+F. Customization UI + tryRegisterHotkey rollback intact.
 const DEFAULT_HOTKEY    = platform.defaultHotkeys.summon;
 const DEFAULT_QR_HOTKEY = platform.defaultHotkeys.qr;
+const DEFAULT_CLEAN_HOTKEY = platform.defaultHotkeys.clean;
 
 const STORE_BAK_FILE = STORE_FILE + '.bak';
 
@@ -171,15 +175,26 @@ function writeStore(items) {
 
 function readSettings() {
   const defaults = {
-    hotkey: DEFAULT_HOTKEY, qrHotkey: DEFAULT_QR_HOTKEY, theme: 'light',
+    hotkey: DEFAULT_HOTKEY, qrHotkey: DEFAULT_QR_HOTKEY, cleanHotkey: DEFAULT_CLEAN_HOTKEY, theme: 'light',
     onboarded: false, stashes: [],
     menuSize: null,    // {width,height} — user-resized list popover (null = default)
     gridSize: null,    // {width,height} — user-resized cursor numpad (null = default)
     clipboardHistoryMax: 3, // Clipboard memory: # of recent copies to auto-capture (0 = Off)
+    memoryAutoBytes: 0,
   };
   try {
     if (!fs.existsSync(SETTINGS_FILE)) return defaults;
-    return { ...defaults, ...JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8')) };
+    const settings = { ...defaults, ...JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8')) };
+    // Command+C was the first shipped recycle hotkey and took over Copy.
+    // Move that default to Command+R once. A combo chosen after that stays.
+    if (settings.recycleHotkeyDefault !== 'command-r') {
+      if (settings.cleanHotkey === 'Command+C' || settings.cleanHotkey === 'Control+Alt+C') {
+        settings.cleanHotkey = DEFAULT_CLEAN_HOTKEY;
+      }
+      settings.recycleHotkeyDefault = 'command-r';
+      writeSettings(settings);
+    }
+    return settings;
   } catch {
     return defaults;
   }
@@ -613,11 +628,15 @@ function syncClipboardWatcher() {
 
 let currentHotkey   = DEFAULT_HOTKEY;      // popover summon
 let currentQRHotkey = DEFAULT_QR_HOTKEY;   // QR decoder
+let currentCleanHotkey = DEFAULT_CLEAN_HOTKEY; // memory clean
 
 // Forward references — these get assigned inside app.whenReady() once the
 // real implementations are defined. registerHotkeySlot is called before then
 // (at module load), so we wrap them in a thunk that resolves at call time.
 let qrTrigger = null;
+let cleanTrigger = null;
+let memoryCleanBusy = false;
+let memoryAuto = null;
 
 // Generic per-slot registration. Each slot ('summon' | 'qr' | 'stash') has its
 // own accelerator + handler. Re-registering a slot unregisters the previous
@@ -625,17 +644,24 @@ let qrTrigger = null;
 function registerHotkeySlot(slot, accel) {
   let handler;
   if (slot === 'qr') handler = () => { if (typeof qrTrigger === 'function') qrTrigger(); };
+  else if (slot === 'clean') handler = () => { if (typeof cleanTrigger === 'function') cleanTrigger(); };
   else handler = togglePopoverAtCursor;
-  const prev = slot === 'qr' ? currentQRHotkey : currentHotkey;
-  if (prev) globalShortcut.unregister(prev);
+  const prev = slot === 'qr' ? currentQRHotkey : slot === 'clean' ? currentCleanHotkey : currentHotkey;
+  const others = [
+    slot === 'summon' ? null : currentHotkey,
+    slot === 'qr' ? null : currentQRHotkey,
+    slot === 'clean' ? null : currentCleanHotkey,
+  ];
+  if (prev && !others.includes(prev)) globalShortcut.unregister(prev);
   const ok = accel ? globalShortcut.register(accel, handler) : false;
   if (ok) {
     if (slot === 'qr') currentQRHotkey = accel;
+    else if (slot === 'clean') currentCleanHotkey = accel;
     else currentHotkey = accel;
     return { ok: true, hotkey: accel };
   }
   // Rollback to the prior accel for this slot so we don't lose it entirely.
-  if (prev && prev !== accel) globalShortcut.register(prev, handler);
+  if (prev && prev !== accel && !others.includes(prev)) globalShortcut.register(prev, handler);
   return { ok: false, hotkey: prev, reason: 'in-use' };
 }
 
@@ -1392,6 +1418,7 @@ function createTutorialWindow() {
     const s = readSettings();
     registerHotkeySlot('summon', s.hotkey || DEFAULT_HOTKEY);
     registerHotkeySlot('qr', s.qrHotkey || DEFAULT_QR_HOTKEY);
+    if (isMac) registerHotkeySlot('clean', s.cleanHotkey || DEFAULT_CLEAN_HOTKEY);
   });
   return tutorialWin;
 }
@@ -1530,6 +1557,7 @@ app.whenReady().then(() => {
       bundleScript: path.join(__dirname, 'awake', 'recover.sh'),
       onStatus: applyAwakeChrome,
     });
+    memoryPanel = createMemoryPanel();
     awakeService.init().then((status) => {
       applyAwakeChrome(status);
       if (!awakeLaunchCommand) return null;
@@ -2322,11 +2350,72 @@ end if`;
     console.warn(`[Restash] QR hotkey couldn't be registered. Use the tray menu's "Decode QR…" item.`);
   }
 
+  async function runMemoryClean() {
+    if (!memoryPanel) {
+      return { supported: false, removedBytes: 0, message: 'Disk clean did not finish.' };
+    }
+    if (memoryCleanBusy) {
+      return { ok: false, busy: true, removedBytes: 0, message: 'A clean is already running.' };
+    }
+    memoryCleanBusy = true;
+    try {
+      const result = await memoryPanel.cleanDisk();
+      if (memoryAuto) memoryAuto.noteClean();
+      return result;
+    } finally {
+      memoryCleanBusy = false;
+    }
+  }
+
+  // Command+C cleans from any app. Settings can move it off Copy.
+  cleanTrigger = () => {
+    if (!win || win.isDestroyed() || !memoryPanel) return;
+    const wasVisible = win.isVisible();
+    if (!wasVisible || currentMode !== 'list') {
+      if (!wasVisible) captureFrontmostApp().then((pid) => { previousAppPid = pid; });
+      setMode('list');
+      win.webContents.send('mode:set', 'list');
+      if (!wasVisible) {
+        positionUnderTray();
+        showWasActive = true;
+        win.show();
+        win.focus();
+        popoverOpenedAt = Date.now();
+        suppressBlurHideUntil = Math.max(
+          suppressBlurHideUntil,
+          popoverOpenedAt + POPOVER_OPEN_BLUR_GRACE_MS,
+        );
+      }
+    }
+    win.webContents.send('memory:hotkey');
+  };
+  if (isMac) {
+    let cleanAttempt = registerHotkeySlot('clean', settings.cleanHotkey || DEFAULT_CLEAN_HOTKEY);
+    if (!cleanAttempt.ok && settings.cleanHotkey !== DEFAULT_CLEAN_HOTKEY) {
+      console.warn(`[Restash] Saved recycle hotkey ${settings.cleanHotkey} unavailable, falling back to ${DEFAULT_CLEAN_HOTKEY}.`);
+      cleanAttempt = registerHotkeySlot('clean', DEFAULT_CLEAN_HOTKEY);
+    }
+    if (!cleanAttempt.ok) {
+      console.warn('[Restash] Recycle hotkey could not be registered. Press it while Restash is open.');
+    }
+    memoryAuto = createAutoClean({
+      sample: () => memoryPanel.reading(),
+      clean: () => runMemoryClean(),
+      readThreshold: () => readSettings().memoryAutoBytes,
+      onResult: (result) => {
+        if (win && !win.isDestroyed()) win.webContents.send('memory:auto-result', result);
+      },
+    });
+    memoryAuto.start();
+  }
+
   // Settings IPC
   ipcMain.handle('settings:load', () => ({
     ...readSettings(),
     currentHotkey,
     currentQRHotkey,
+    currentCleanHotkey,
+    cleanHotkeyOn: globalShortcut.isRegistered(currentCleanHotkey),
   }));
 
   // ── Clipboard memory IPC (RES-11) ──────────────────────────────────────
@@ -2402,6 +2491,27 @@ end if`;
   ));
   ipcMain.handle('awake:remove-setup', () => (
     awakeService ? awakeService.removeSetup() : { ok: false, message: 'Awake runs on macOS.' }
+  ));
+  ipcMain.handle('memory:status', () => (
+    memoryPanel ? memoryPanel.sample() : { supported: false }
+  ));
+  ipcMain.handle('memory:clean', () => runMemoryClean());
+  ipcMain.handle('memory:auto', (_e, bytes) => {
+    const s = readSettings();
+    s.memoryAutoBytes = normalizeAutoBytes(bytes);
+    writeSettings(s);
+    return { ok: true, memoryAutoBytes: s.memoryAutoBytes };
+  });
+  ipcMain.handle('memory:quit', async (_e, rowId) => {
+    if (!memoryPanel) return { supported: false };
+    // The first Quit can raise the Automation prompt. Hold the popover open
+    // the same way Awake holds it for the password dialog.
+    suppressBlurHideUntil = Date.now() + 3 * 60_000;
+    try { return await memoryPanel.quit(rowId); }
+    finally { suppressBlurHideUntil = 0; }
+  });
+  ipcMain.handle('memory:force-quit', (_e, rowId) => (
+    memoryPanel ? memoryPanel.forceQuit(rowId) : { supported: false }
   ));
   ipcMain.handle('awake:panel', (_e, open) => {
     if (!win) return;
@@ -2479,6 +2589,24 @@ end if`;
     if (result.ok) {
       const s = readSettings();
       s.qrHotkey = DEFAULT_QR_HOTKEY;
+      writeSettings(s);
+    }
+    return result;
+  });
+  ipcMain.handle('cleanHotkey:set', (_e, accel) => {
+    const result = registerHotkeySlot('clean', String(accel || '').trim());
+    if (result.ok) {
+      const s = readSettings();
+      s.cleanHotkey = result.hotkey;
+      writeSettings(s);
+    }
+    return result;
+  });
+  ipcMain.handle('cleanHotkey:reset', () => {
+    const result = registerHotkeySlot('clean', DEFAULT_CLEAN_HOTKEY);
+    if (result.ok) {
+      const s = readSettings();
+      s.cleanHotkey = DEFAULT_CLEAN_HOTKEY;
       writeSettings(s);
     }
     return result;

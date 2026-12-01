@@ -12,8 +12,8 @@ const isMac = process.platform === 'darwin';
 // global shortcut would shadow system-wide) to a non-colliding ⌘⌥V, mirroring
 // the Win/Linux Ctrl+Alt+V decision; QR uses ⌘⌥F. Win/Linux get safe Ctrl+Alt.
 const DEFAULTS = isMac
-  ? { summon: 'Command+Alt+V', qr: 'Command+Alt+F' }
-  : { summon: 'Control+Alt+V', qr: 'Control+Alt+F' };
+  ? { summon: 'Command+Alt+V', qr: 'Command+Alt+F', clean: 'Command+R' }
+  : { summon: 'Control+Alt+V', qr: 'Control+Alt+F', clean: 'Control+Alt+R' };
 
 /**
  * Render an accelerator as a human label. On mac use ⌘/⌃/⌥/⇧ glyphs; on
