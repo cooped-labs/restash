@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, clipboard, shell, screen, globalShortcut, systemPreferences, dialog } = require('electron');
+const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, clipboard, shell, screen, globalShortcut, systemPreferences, dialog, powerSaveBlocker, powerMonitor } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const { execFile, execFileSync } = require('node:child_process');
@@ -10,6 +10,35 @@ const QRCode = require('qrcode');
 // is OS-agnostic and the zero-install bundling policy is enforced in one place.
 // See platform/interface.md and docs/windows-linux-port.md.
 const platform = require('./platform');
+const { parseAwakeArgv, queryRunningApp } = require('./awake/cli');
+const { createMemoryPanel } = require('./memory/panel');
+const { formatMenuRam, menuActivityMark } = require('./memory/read');
+const { keyGroupsForAccel, nextHoldAction, chordHeld } = require('./platform/keystate');
+const { createAutoClean, normalizeAutoBytes } = require('./memory/auto');
+const { formatCountdown } = require('./awake/parse');
+
+// `Restash --awake …` drives the session the menu bar shows. A running copy
+// answers over a socket; this process exits instead of becoming a second app.
+const awakeLaunchCommand = parseAwakeArgv(process.argv);
+if (awakeLaunchCommand && awakeLaunchCommand.error) {
+  console.error(awakeLaunchCommand.line);
+  process.exit(1);
+}
+if (awakeLaunchCommand && process.platform !== 'darwin') {
+  console.error('Awake is a macOS feature.');
+  process.exit(1);
+}
+if (awakeLaunchCommand) {
+  try {
+    const remote = queryRunningApp(awakeLaunchCommand);
+    if (remote && remote.reached) {
+      if (remote.line) process.stdout.write(`${remote.line}\n`);
+      process.exit(remote.code || 0);
+    }
+  } catch (err) {
+    console.error(`[Restash] Awake command could not reach a running copy: ${err.message}`);
+  }
+}
 
 // Single-instance lock — Restash is a menu-bar singleton. A second launch must
 // NOT spin up a rival instance: duplicates race on settings.json (theme flips)
@@ -17,6 +46,10 @@ const platform = require('./platform');
 // lock, this process is a redundant duplicate — quit hard before any tray,
 // window, or settings write happens. The original instance gets 'second-instance'.
 if (!app.requestSingleInstanceLock()) {
+  if (awakeLaunchCommand) {
+    console.error('Restash is open, but the Awake command could not reach it.');
+    process.exit(1);
+  }
   app.quit();
   process.exit(0);
 }
@@ -27,6 +60,113 @@ if (!app.requestSingleInstanceLock()) {
 
 let tray = null;
 let win = null;
+let awakeService = null;
+let memoryPanel = null;
+let awakeQuitBypass = false;
+let awakeBlocker = null;
+
+let awakeChrome = null;
+let menuRamOn = true;
+let menuRamText = '';
+let menuRamTimer = null;
+let menuActivity = false;
+let menuActivityReduce = false;
+let menuActivityFrame = 0;
+let menuActivityTimer = null;
+
+function applyTrayTitle() {
+  if (!tray || process.platform !== 'darwin') return;
+  const status = awakeChrome;
+  let title = ' Restash';
+  let tip = 'Restash';
+  if (status && status.phase === 'active' && status.remainingSec != null) {
+    const label = formatCountdown(status.remainingSec);
+    title = ` ${label}`;
+    tip = `Restash Awake · ${label} left`;
+  } else if (status && status.phase === 'blocked') {
+    tip = 'Restash · Awake needs attention';
+  }
+  if (menuActivity) {
+    title += `  ${menuActivityMark(menuActivityFrame, menuActivityReduce)}`;
+    tip += ' · Recycling';
+  } else if (menuRamOn && menuRamText) {
+    title += `  ${menuRamText}`;
+    tip += ` · ${menuRamText} free`;
+  }
+  tray.setTitle(title);
+  tray.setToolTip(tip);
+}
+
+function setMenuActivity(on, reduce) {
+  if (menuActivityTimer) {
+    clearInterval(menuActivityTimer);
+    menuActivityTimer = null;
+  }
+  menuActivity = !!on;
+  menuActivityReduce = !!reduce;
+  menuActivityFrame = 0;
+  if (menuActivity && !menuActivityReduce && process.platform === 'darwin') {
+    menuActivityTimer = setInterval(() => {
+      menuActivityFrame += 1;
+      applyTrayTitle();
+    }, 180);
+    if (menuActivityTimer.unref) menuActivityTimer.unref();
+  }
+  applyTrayTitle();
+  if (!menuActivity) refreshMenuRam();
+}
+
+async function refreshMenuRam() {
+  if (!memoryPanel || !menuRamOn) return;
+  try {
+    const reading = await memoryPanel.reading();
+    const next = formatMenuRam(reading && reading.breakdown && reading.breakdown.freeBytes);
+    if (!next || next === menuRamText) return;
+    menuRamText = next;
+    applyTrayTitle();
+  } catch { /* keep the last number */ }
+}
+
+function syncMenuRamWatch() {
+  if (menuRamTimer) {
+    clearInterval(menuRamTimer);
+    menuRamTimer = null;
+  }
+  if (!menuRamOn || !memoryPanel) {
+    menuRamText = '';
+    applyTrayTitle();
+    return;
+  }
+  refreshMenuRam();
+  menuRamTimer = setInterval(refreshMenuRam, 5000);
+  if (menuRamTimer.unref) menuRamTimer.unref();
+}
+
+function applyAwakeChrome(status) {
+  if (!status) return;
+  awakeChrome = status;
+  applyTrayTitle();
+  const hold = status.phase === 'active' || status.phase === 'starting' || status.phase === 'ending';
+  if (hold && awakeBlocker == null) {
+    try { awakeBlocker = powerSaveBlocker.start('prevent-app-suspension'); } catch { /* older hosts */ }
+  } else if (!hold && awakeBlocker != null) {
+    try { powerSaveBlocker.stop(awakeBlocker); } catch { /* already stopped */ }
+    awakeBlocker = null;
+  }
+  if (win && !win.isDestroyed()) win.webContents.send('awake:status', status);
+}
+
+function awakeContextItems(isMac) {
+  if (!isMac) return [];
+  const status = awakeService ? awakeService.getStatus() : null;
+  const live = !!(status && status.phase === 'active' && status.remainingSec != null);
+  const label = live ? formatCountdown(status.remainingSec) : '';
+  return [
+    ...(live ? [{ label: `Awake    ${label}`, enabled: false }] : []),
+    { label: 'Awake…', click: () => { togglePopover(); setTimeout(() => win?.webContents.send('open:awake'), 160); } },
+    { label: 'End Awake', enabled: live, click: () => { if (awakeService) awakeService.endSession('user').catch(() => {}); } },
+  ];
+}
 
 const STORE_FILE = path.join(app.getPath('userData'), 'items.json');
 const SETTINGS_FILE = path.join(app.getPath('userData'), 'settings.json');
@@ -37,6 +177,7 @@ const CLIPBOARD_HISTORY_FILE = path.join(app.getPath('userData'), 'clipboard-his
 // Ctrl+Alt+V / Ctrl+Alt+F. Customization UI + tryRegisterHotkey rollback intact.
 const DEFAULT_HOTKEY    = platform.defaultHotkeys.summon;
 const DEFAULT_QR_HOTKEY = platform.defaultHotkeys.qr;
+const DEFAULT_CLEAN_HOTKEY = platform.defaultHotkeys.clean;
 
 const STORE_BAK_FILE = STORE_FILE + '.bak';
 
@@ -102,15 +243,27 @@ function writeStore(items) {
 
 function readSettings() {
   const defaults = {
-    hotkey: DEFAULT_HOTKEY, qrHotkey: DEFAULT_QR_HOTKEY, theme: 'light',
+    hotkey: DEFAULT_HOTKEY, qrHotkey: DEFAULT_QR_HOTKEY, cleanHotkey: DEFAULT_CLEAN_HOTKEY, theme: 'light',
     onboarded: false, stashes: [],
     menuSize: null,    // {width,height} — user-resized list popover (null = default)
     gridSize: null,    // {width,height} — user-resized cursor numpad (null = default)
     clipboardHistoryMax: 3, // Clipboard memory: # of recent copies to auto-capture (0 = Off)
+    memoryAutoBytes: 0,
+    memoryMenuRam: true,
   };
   try {
     if (!fs.existsSync(SETTINGS_FILE)) return defaults;
-    return { ...defaults, ...JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8')) };
+    const settings = { ...defaults, ...JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8')) };
+    // Command+C was the first shipped recycle hotkey and took over Copy.
+    // Move that default to Command+R once. A combo chosen after that stays.
+    if (settings.recycleHotkeyDefault !== 'command-r') {
+      if (settings.cleanHotkey === 'Command+C' || settings.cleanHotkey === 'Control+Alt+C') {
+        settings.cleanHotkey = DEFAULT_CLEAN_HOTKEY;
+      }
+      settings.recycleHotkeyDefault = 'command-r';
+      writeSettings(settings);
+    }
+    return settings;
   } catch {
     return defaults;
   }
@@ -544,11 +697,16 @@ function syncClipboardWatcher() {
 
 let currentHotkey   = DEFAULT_HOTKEY;      // popover summon
 let currentQRHotkey = DEFAULT_QR_HOTKEY;   // QR decoder
+let currentCleanHotkey = DEFAULT_CLEAN_HOTKEY; // memory clean
 
 // Forward references — these get assigned inside app.whenReady() once the
 // real implementations are defined. registerHotkeySlot is called before then
 // (at module load), so we wrap them in a thunk that resolves at call time.
 let qrTrigger = null;
+let cleanTrigger = null;
+let recycleHold = null;
+let memoryCleanBusy = false;
+let memoryAuto = null;
 
 // Generic per-slot registration. Each slot ('summon' | 'qr' | 'stash') has its
 // own accelerator + handler. Re-registering a slot unregisters the previous
@@ -556,17 +714,24 @@ let qrTrigger = null;
 function registerHotkeySlot(slot, accel) {
   let handler;
   if (slot === 'qr') handler = () => { if (typeof qrTrigger === 'function') qrTrigger(); };
+  else if (slot === 'clean') handler = () => { if (typeof cleanTrigger === 'function') cleanTrigger(); };
   else handler = togglePopoverAtCursor;
-  const prev = slot === 'qr' ? currentQRHotkey : currentHotkey;
-  if (prev) globalShortcut.unregister(prev);
+  const prev = slot === 'qr' ? currentQRHotkey : slot === 'clean' ? currentCleanHotkey : currentHotkey;
+  const others = [
+    slot === 'summon' ? null : currentHotkey,
+    slot === 'qr' ? null : currentQRHotkey,
+    slot === 'clean' ? null : currentCleanHotkey,
+  ];
+  if (prev && !others.includes(prev)) globalShortcut.unregister(prev);
   const ok = accel ? globalShortcut.register(accel, handler) : false;
   if (ok) {
     if (slot === 'qr') currentQRHotkey = accel;
+    else if (slot === 'clean') currentCleanHotkey = accel;
     else currentHotkey = accel;
     return { ok: true, hotkey: accel };
   }
   // Rollback to the prior accel for this slot so we don't lose it entirely.
-  if (prev && prev !== accel) globalShortcut.register(prev, handler);
+  if (prev && prev !== accel && !others.includes(prev)) globalShortcut.register(prev, handler);
   return { ok: false, hotkey: prev, reason: 'in-use' };
 }
 
@@ -1119,13 +1284,16 @@ function createWindow() {
   // between an explicit "open and take focus" (tray click) and a passive cursor
   // summon (hotkey), so the renderer knows whether to auto-focus search.
   win.on('show', () => {
-    win.webContents.send('popover:shown', { activated: showWasActive });
+    const page = openMenuOnMemory ? 'memory' : undefined;
+    openMenuOnMemory = false;
+    win.webContents.send('popover:shown', { activated: showWasActive, page });
   });
 }
 
 // Tracks whether the most recent show() was activating or inactive. Set before
 // each call to win.show() / win.showInactive().
 let showWasActive = true;
+let openMenuOnMemory = false;
 // Suppress the blur-hide handler for this many ms after we hand focus to a
 // native helper (share sheet, etc.). Without this, the helper steals focus
 // and we'd hide our popover right after the user clicked Share.
@@ -1323,6 +1491,7 @@ function createTutorialWindow() {
     const s = readSettings();
     registerHotkeySlot('summon', s.hotkey || DEFAULT_HOTKEY);
     registerHotkeySlot('qr', s.qrHotkey || DEFAULT_QR_HOTKEY);
+    if (isMac) registerHotkeySlot('clean', s.cleanHotkey || DEFAULT_CLEAN_HOTKEY);
   });
   return tutorialWin;
 }
@@ -1437,6 +1606,7 @@ app.whenReady().then(() => {
     { label: 'Open Restash', click: togglePopover },
     { type: 'separator' },
     { label: 'Decode QR…', click: () => decodeQRAndShowPreview() },
+    ...awakeContextItems(isMac),
     { type: 'separator' },
     { label: 'Settings…', accelerator: isMac ? 'Cmd+,' : undefined, click: () => { togglePopover(); setTimeout(() => win?.webContents.send('open:settings'), 120); } },
     { label: 'Check for Updates…', click: () => win?.webContents.send('open:updates') },
@@ -1452,6 +1622,30 @@ app.whenReady().then(() => {
   // menu on Win/Linux (mac uses left-click for the popover, menu via the icon).
   tray.on('click', togglePopover);
   tray.on('right-click', () => tray.popUpContextMenu(buildContextMenu()));
+
+  if (isMac) {
+    const { createProductionService } = require('./awake/darwin');
+    awakeService = createProductionService({
+      dir: path.join(app.getPath('userData'), 'awake'),
+      bundleScript: path.join(__dirname, 'awake', 'recover.sh'),
+      onStatus: applyAwakeChrome,
+    });
+    memoryPanel = createMemoryPanel();
+    menuRamOn = readSettings().memoryMenuRam !== false;
+    syncMenuRamWatch();
+    awakeService.init().then((status) => {
+      applyAwakeChrome(status);
+      if (!awakeLaunchCommand) return null;
+      return awakeService.handleCommand(awakeLaunchCommand).then((result) => {
+        if (result && result.line) console.log(result.line);
+      });
+    }).catch((err) => {
+      console.error('[Restash] Awake failed to start:', err && err.message ? err.message : err);
+    });
+    powerMonitor.on('resume', () => {
+      if (awakeService) awakeService.powerTick().catch(() => {});
+    });
+  }
 
   // No-tray fallback (e.g. GNOME without AppIndicator): never tell the user to
   // install an extension. Instead the global-hotkey numpad is the primary
@@ -2231,11 +2425,131 @@ end if`;
     console.warn(`[Restash] QR hotkey couldn't be registered. Use the tray menu's "Decode QR…" item.`);
   }
 
+  async function runMemoryClean() {
+    if (!memoryPanel) {
+      return { supported: false, removedBytes: 0, message: 'Disk clean did not finish.' };
+    }
+    if (memoryCleanBusy) {
+      return { ok: false, busy: true, removedBytes: 0, message: 'A clean is already running.' };
+    }
+    memoryCleanBusy = true;
+    try {
+      const result = await memoryPanel.cleanDisk();
+      if (memoryAuto) memoryAuto.noteClean();
+      return result;
+    } finally {
+      memoryCleanBusy = false;
+      refreshMenuRam();
+    }
+  }
+
+  // A tap steps: open Restash, then Memory, then recycle. Holding the shortcut
+  // recycles on this press. The window stays put until that choice is made.
+  function showListForRecycle(memoryPage) {
+    const wasVisible = win.isVisible();
+    const opened = !wasVisible || currentMode !== 'list';
+    if (opened) {
+      if (!wasVisible) captureFrontmostApp().then((pid) => { previousAppPid = pid; });
+      setMode('list');
+      win.webContents.send('mode:set', 'list');
+      if (!wasVisible) {
+        openMenuOnMemory = !!memoryPage;
+        positionUnderTray();
+        showWasActive = true;
+        win.show();
+        win.focus();
+        popoverOpenedAt = Date.now();
+        suppressBlurHideUntil = Math.max(
+          suppressBlurHideUntil,
+          popoverOpenedAt + POPOVER_OPEN_BLUR_GRACE_MS,
+        );
+      }
+    }
+    return opened;
+  }
+
+  function armRecycleHoldRelease(groups, token) {
+    const untilUp = async () => {
+      if (recycleHold !== token) return;
+      const still = await chordHeld(groups);
+      if (recycleHold !== token) return;
+      if (still === true) {
+        setTimeout(untilUp, 40);
+        return;
+      }
+      recycleHold = null;
+    };
+    setTimeout(untilUp, 40);
+  }
+
+  function watchRecycleHold(accel) {
+    if (recycleHold) return;
+    if (process.platform !== 'darwin') {
+      const opened = showListForRecycle();
+      win.webContents.send('memory:hotkey', { opened });
+      return;
+    }
+    const groups = keyGroupsForAccel(accel);
+    if (!groups) {
+      const opened = showListForRecycle();
+      win.webContents.send('memory:hotkey', { opened });
+      return;
+    }
+    const started = Date.now();
+    const token = {};
+    recycleHold = token;
+    const tick = async () => {
+      if (recycleHold !== token) return;
+      if (!win || win.isDestroyed()) {
+        recycleHold = null;
+        return;
+      }
+      const held = await chordHeld(groups);
+      if (recycleHold !== token) return;
+      const action = nextHoldAction({ elapsed: Date.now() - started, held });
+      if (action === 'wait') {
+        setTimeout(tick, 32);
+        return;
+      }
+      const opened = showListForRecycle(action === 'recycle');
+      if (action === 'recycle') win.webContents.send('memory:hotkey', { hold: true });
+      else win.webContents.send('memory:hotkey', { opened });
+      armRecycleHoldRelease(groups, token);
+    };
+    setTimeout(tick, 32);
+  }
+
+  cleanTrigger = () => {
+    if (!win || win.isDestroyed() || !memoryPanel) return;
+    watchRecycleHold(currentCleanHotkey);
+  };
+  if (isMac) {
+    let cleanAttempt = registerHotkeySlot('clean', settings.cleanHotkey || DEFAULT_CLEAN_HOTKEY);
+    if (!cleanAttempt.ok && settings.cleanHotkey !== DEFAULT_CLEAN_HOTKEY) {
+      console.warn(`[Restash] Saved recycle hotkey ${settings.cleanHotkey} unavailable, falling back to ${DEFAULT_CLEAN_HOTKEY}.`);
+      cleanAttempt = registerHotkeySlot('clean', DEFAULT_CLEAN_HOTKEY);
+    }
+    if (!cleanAttempt.ok) {
+      console.warn('[Restash] Recycle hotkey could not be registered. Press it while Restash is open.');
+    }
+    memoryAuto = createAutoClean({
+      sample: () => memoryPanel.reading(),
+      clean: () => runMemoryClean(),
+      readThreshold: () => readSettings().memoryAutoBytes,
+      onResult: (result) => {
+        if (win && !win.isDestroyed()) win.webContents.send('memory:auto-result', result);
+      },
+    });
+    memoryAuto.start();
+  }
+
   // Settings IPC
   ipcMain.handle('settings:load', () => ({
     ...readSettings(),
     currentHotkey,
     currentQRHotkey,
+    currentCleanHotkey,
+    cleanHotkeyOn: globalShortcut.isRegistered(currentCleanHotkey),
   }));
 
   // ── Clipboard memory IPC (RES-11) ──────────────────────────────────────
@@ -2286,6 +2600,79 @@ end if`;
   // The add/edit-item modal needs more room than the list. While it's open,
   // grow the window to SIZE_EDITOR — but never below the user's current list
   // size — then restore the focused mode's size on close.
+  ipcMain.handle('awake:status', () => (
+    awakeService ? awakeService.getStatus() : { supported: false }
+  ));
+  ipcMain.handle('awake:setup', async () => {
+    if (!awakeService) return { ok: false, supported: false, message: 'Awake runs on macOS.' };
+    // The admin password dialog steals focus. Without this the popover hides
+    // out from under the prompt.
+    suppressBlurHideUntil = Date.now() + 3 * 60_000;
+    try { return await awakeService.setup(); }
+    finally { suppressBlurHideUntil = 0; }
+  });
+  ipcMain.handle('awake:start', (_e, seconds) => (
+    awakeService ? awakeService.startSession(seconds) : { ok: false, message: 'Awake runs on macOS.' }
+  ));
+  ipcMain.handle('awake:extend', (_e, seconds) => (
+    awakeService ? awakeService.extendSession(seconds) : { ok: false, message: 'Awake runs on macOS.' }
+  ));
+  ipcMain.handle('awake:end', () => (
+    awakeService ? awakeService.endSession('user') : { ok: true, allowQuit: true, line: 'idle' }
+  ));
+  ipcMain.handle('awake:config', (_e, partial) => (
+    awakeService ? awakeService.setConfig(partial || {}) : { ok: false, message: 'Awake runs on macOS.' }
+  ));
+  ipcMain.handle('awake:remove-setup', () => (
+    awakeService ? awakeService.removeSetup() : { ok: false, message: 'Awake runs on macOS.' }
+  ));
+  ipcMain.handle('memory:status', () => (
+    memoryPanel ? memoryPanel.sample() : { supported: false }
+  ));
+  ipcMain.handle('memory:clean', () => runMemoryClean());
+  ipcMain.handle('memory:auto', (_e, bytes) => {
+    const s = readSettings();
+    s.memoryAutoBytes = normalizeAutoBytes(bytes);
+    writeSettings(s);
+    return { ok: true, memoryAutoBytes: s.memoryAutoBytes };
+  });
+  ipcMain.handle('memory:menu', (_e, on) => {
+    const s = readSettings();
+    s.memoryMenuRam = on !== false;
+    menuRamOn = s.memoryMenuRam;
+    writeSettings(s);
+    syncMenuRamWatch();
+    return { ok: true, memoryMenuRam: s.memoryMenuRam };
+  });
+  ipcMain.handle('memory:activity', (_e, detail) => {
+    const on = !!(detail && detail.on);
+    setMenuActivity(on, !!(detail && detail.reduce));
+    return { ok: true, on };
+  });
+  ipcMain.handle('memory:quit', async (_e, rowId) => {
+    if (!memoryPanel) return { supported: false };
+    // The first Quit can raise the Automation prompt. Hold the popover open
+    // the same way Awake holds it for the password dialog.
+    suppressBlurHideUntil = Date.now() + 3 * 60_000;
+    try { return await memoryPanel.quit(rowId); }
+    finally { suppressBlurHideUntil = 0; }
+  });
+  ipcMain.handle('memory:force-quit', (_e, rowId) => (
+    memoryPanel ? memoryPanel.forceQuit(rowId) : { supported: false }
+  ));
+  ipcMain.handle('awake:panel', (_e, open) => {
+    if (!win) return;
+    const base = cardSize(currentMode === 'grid' ? 'grid' : 'list');
+    const size = open
+      ? { width: Math.max(base.width, 320), height: Math.max(base.height, 420) }
+      : base;
+    const cur = win.getBounds();
+    const width = size.width + SHADOW_PAD * 2;
+    const height = size.height + SHADOW_PAD * 2;
+    const x = currentMode === 'grid' ? cur.x : (cur.x + cur.width - width);
+    win.setBounds({ x, y: cur.y, width, height }, false);
+  });
+
   ipcMain.handle('editor:window', (_e, open) => {
     if (!win) return;
     let size;
@@ -2349,6 +2736,24 @@ end if`;
     if (result.ok) {
       const s = readSettings();
       s.qrHotkey = DEFAULT_QR_HOTKEY;
+      writeSettings(s);
+    }
+    return result;
+  });
+  ipcMain.handle('cleanHotkey:set', (_e, accel) => {
+    const result = registerHotkeySlot('clean', String(accel || '').trim());
+    if (result.ok) {
+      const s = readSettings();
+      s.cleanHotkey = result.hotkey;
+      writeSettings(s);
+    }
+    return result;
+  });
+  ipcMain.handle('cleanHotkey:reset', () => {
+    const result = registerHotkeySlot('clean', DEFAULT_CLEAN_HOTKEY);
+    if (result.ok) {
+      const s = readSettings();
+      s.cleanHotkey = DEFAULT_CLEAN_HOTKEY;
       writeSettings(s);
     }
     return result;
@@ -2478,6 +2883,27 @@ end if`;
   // !onboarded, above). We intentionally do NOT auto-open the popover on
   // launch: it was unguarded and popped open on every cold start of this
   // background menu-bar app, which is unwanted for established users.
+});
+
+app.on('before-quit', (event) => {
+  if (awakeQuitBypass || !awakeService) return;
+  event.preventDefault();
+  awakeService.endSession('quit').then((result) => {
+    if (result && result.allowQuit) {
+      awakeQuitBypass = true;
+      app.quit();
+      return;
+    }
+    const detail = (result && result.message) || 'Sleep could not be turned back on, so Restash stayed open.';
+    dialog.showMessageBox({
+      type: 'warning',
+      buttons: ['OK'],
+      message: 'Awake could not turn sleep back on',
+      detail,
+    }).catch(() => {});
+  }).catch((err) => {
+    dialog.showErrorBox('Awake', err && err.message ? err.message : String(err));
+  });
 });
 
 app.on('will-quit', () => {

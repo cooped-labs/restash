@@ -393,6 +393,9 @@ const state = {
   selectedId: null,
   draggingId: null,
   hotkey: 'Control+Command+S',
+  cleanHotkey: 'Command+R',
+  memoryAutoBytes: 0,
+  memoryMenuRam: true,
   mode: 'list', // 'list' (tray dropdown) | 'grid' (cursor numpad)
   // One shared active-stash index — the menu dropdown and the cursor numpad
   // are two views of the SAME stash, so selecting a stash in one carries to
@@ -458,6 +461,11 @@ function eventToAccelerator(e) {
 
   parts.push(key);
   return parts.join('+');
+}
+
+function eventMatchesAccel(e, accel) {
+  const captured = eventToAccelerator(e);
+  return !!captured && captured === accel;
 }
 
 function validateAccelerator(accel) {
@@ -3143,11 +3151,34 @@ const settingsBackdrop = $('settingsBackdrop');
 let recording = false;
 let recordedAccel = null;
 
-function openSettings() {
+function showSettingsTab(name) {
+  const tab = name === 'memory' ? 'memory' : 'general';
+  if (tab !== 'memory') stopCleanRecording();
+  if (tab !== 'general') {
+    stopRecording();
+    stopQRRecording();
+  }
+  for (const btn of document.querySelectorAll('[data-settings-tab]')) {
+    const on = btn.dataset.settingsTab === tab;
+    btn.classList.toggle('on', on);
+    btn.setAttribute('aria-selected', on ? 'true' : 'false');
+  }
+  $('settingsPaneGeneral')?.classList.toggle('hidden', tab !== 'general');
+  $('settingsPaneMemory')?.classList.toggle('hidden', tab !== 'memory');
+  const body = settingsBackdrop?.querySelector('.modal-body');
+  if (body) body.scrollTop = 0;
+}
+
+function openSettings(tab) {
+  showSettingsTab(tab === 'memory' ? 'memory' : 'general');
   setHotkeyDisplay(state.hotkey);
   setQRHotkeyDisplay(state.qrHotkey);
+  setCleanHotkeyDisplay(state.cleanHotkey);
   hideHotkeyStatus();
   hideQRHotkeyStatus();
+  hideCleanHotkeyStatus();
+  paintAuto(state.memoryAutoBytes);
+  paintMenuRam(state.memoryMenuRam);
   renderSizePresets('list');
   renderSizePresets('grid');
   renderClipHistorySeg();
@@ -3167,6 +3198,7 @@ function renderClipHistorySeg() {
 function closeSettings() {
   stopRecording();
   stopQRRecording();
+  stopCleanRecording();
   settingsBackdrop.classList.add('hidden');
   focusSearch();
 }
@@ -3253,6 +3285,8 @@ async function resetHotkey() {
 // ---------- QR-decoder hotkey recorder (parallel to the summon one) ----------
 let qrRecording = false;
 let qrRecordedAccel = null;
+let cleanRecording = false;
+let cleanRecordedAccel = null;
 
 function setQRHotkeyDisplay(accel) {
   $('qrHotkeyDisplay').textContent = prettyHotkey(accel);
@@ -3315,6 +3349,78 @@ async function resetQRHotkey() {
   }
 }
 
+function setCleanHotkeyDisplay(accel) {
+  const label = prettyHotkey(accel);
+  const display = $('cleanHotkeyDisplay');
+  if (display) {
+    display.textContent = label;
+    display.classList.remove('recording');
+  }
+}
+function hideCleanHotkeyStatus() { $('cleanHotkeyStatus')?.classList.add('hidden'); }
+function showCleanHotkeyStatus(kind, message) {
+  const el = $('cleanHotkeyStatus');
+  if (!el) return;
+  el.className = `hotkey-status ${kind}`;
+  el.textContent = message;
+  el.classList.remove('hidden');
+}
+function startCleanRecording() {
+  cleanRecording = true;
+  cleanRecordedAccel = null;
+  const display = $('cleanHotkeyDisplay');
+  if (display) {
+    display.textContent = 'Press a combo…';
+    display.classList.add('recording');
+  }
+  const btn = $('cleanHotkeyRecordBtn');
+  if (btn) btn.textContent = 'Cancel';
+  hideCleanHotkeyStatus();
+}
+function stopCleanRecording() {
+  cleanRecording = false;
+  cleanRecordedAccel = null;
+  const btn = $('cleanHotkeyRecordBtn');
+  if (btn) btn.textContent = 'Change…';
+  setCleanHotkeyDisplay(state.cleanHotkey);
+}
+async function commitRecordedCleanHotkey(accel) {
+  if (isSoftWarn(accel)) {
+    const ok = confirm(
+      `${prettyHotkey(accel)} is a common app shortcut. Setting it as the recycle hotkey ` +
+      `will hijack it everywhere on your Mac. Use it anyway?`
+    );
+    if (!ok) { stopCleanRecording(); return; }
+  }
+  const result = await window.restash.setCleanHotkey(accel);
+  if (result.ok) {
+    state.cleanHotkey = result.hotkey;
+    setCleanHotkeyDisplay(state.cleanHotkey);
+    showCleanHotkeyStatus('ok', `Saved. A tap steps through Restash and Memory. Hold it to recycle.`);
+    cleanRecording = false;
+    cleanRecordedAccel = null;
+    const btn = $('cleanHotkeyRecordBtn');
+    if (btn) btn.textContent = 'Change…';
+  } else {
+    showCleanHotkeyStatus('error',
+      result.reason === 'in-use'
+        ? `${prettyHotkey(accel)} is already used by another app or by macOS. Pick another combo.`
+        : `Could not register ${prettyHotkey(accel)}.`
+    );
+    stopCleanRecording();
+  }
+}
+async function resetCleanHotkey() {
+  const result = await window.restash.resetCleanHotkey();
+  if (result.ok) {
+    state.cleanHotkey = result.hotkey;
+    setCleanHotkeyDisplay(state.cleanHotkey);
+    showCleanHotkeyStatus('ok', `Reset to default ${prettyHotkey(state.cleanHotkey)}.`);
+  } else {
+    showCleanHotkeyStatus('error', 'Could not register the default recycle hotkey.');
+  }
+}
+
 async function refreshAccessUI(prompt = false) {
   try {
     accessGranted = await window.restash.checkAccessibility(prompt);
@@ -3362,6 +3468,7 @@ function wire() {
     if (!btn) return;
     const act = btn.dataset.act;
     if (act === 'new') return openEditor(null);
+    if (act === 'awake') return openAwake();
     if (act === 'theme') return toggleTheme();
     if (act === 'settings') return openSettings();
     if (act === 'updates') return handleUpdatesCheck();
@@ -3372,6 +3479,7 @@ function wire() {
   // Right-click tray menu items relay to renderer through these IPC events.
   window.restash.onOpenSettings(() => openSettings());
   window.restash.onOpenUpdates(() => handleUpdatesCheck());
+  window.restash.onOpenAwake?.(() => openAwake());
 
   // Main process tells us which mode to render before each show.
   window.restash.onModeSet((mode) => applyMode(mode));
@@ -3422,6 +3530,22 @@ function wire() {
     if (qrRecording) stopQRRecording(); else startQRRecording();
   });
   $('qrHotkeyResetBtn').addEventListener('click', resetQRHotkey);
+  $('cleanHotkeyRecordBtn')?.addEventListener('click', () => {
+    if (cleanRecording) stopCleanRecording(); else startCleanRecording();
+  });
+  $('cleanHotkeyResetBtn')?.addEventListener('click', resetCleanHotkey);
+  for (const btn of document.querySelectorAll('[data-settings-tab]')) {
+    btn.addEventListener('click', () => showSettingsTab(btn.dataset.settingsTab));
+  }
+  window.restash.onMemoryHotkey?.((detail) => {
+    stepRecycleHotkey(!!(detail && detail.opened), !!(detail && detail.hold));
+  });
+  window.restash.onMemoryAuto?.((result) => {
+    if (menuPage === 'memory' && !memoryClearing) {
+      memoryResult((result && result.message) || '');
+      refreshMemory();
+    }
+  });
 
   // Clipboard memory: segmented "Recent items" control + Clear history.
   $('clipHistorySeg')?.addEventListener('click', async (e) => {
@@ -3471,18 +3595,19 @@ function wire() {
     const editorOpen = !editorBackdrop.classList.contains('hidden');
     const qrOpen = !qrBackdrop.classList.contains('hidden');
     const settingsOpen = !settingsBackdrop.classList.contains('hidden');
+    const awakeOpen = $('awakeBackdrop') && !$('awakeBackdrop').classList.contains('hidden');
     const updateOpen = updateBackdrop && !updateBackdrop.classList.contains('hidden');
     const starOpen = starBackdrop && !starBackdrop.classList.contains('hidden');
 
     // Either hotkey recorder (summon or QR) swallows everything while active.
-    if (recording || qrRecording) {
+    if (recording || qrRecording || cleanRecording) {
       e.preventDefault();
       e.stopPropagation();
-      const slot = qrRecording ? 'qr' : 'summon';
-      const displayEl = slot === 'qr' ? $('qrHotkeyDisplay') : $('hotkeyDisplay');
-      const stopFn   = slot === 'qr' ? stopQRRecording      : stopRecording;
-      const statusFn = slot === 'qr' ? showQRHotkeyStatus   : showHotkeyStatus;
-      const commitFn = slot === 'qr' ? commitRecordedQRHotkey : commitRecordedHotkey;
+      const slot = cleanRecording ? 'clean' : qrRecording ? 'qr' : 'summon';
+      const displayEl = slot === 'clean' ? $('cleanHotkeyDisplay') : slot === 'qr' ? $('qrHotkeyDisplay') : $('hotkeyDisplay');
+      const stopFn   = slot === 'clean' ? stopCleanRecording : slot === 'qr' ? stopQRRecording : stopRecording;
+      const statusFn = slot === 'clean' ? showCleanHotkeyStatus : slot === 'qr' ? showQRHotkeyStatus : showHotkeyStatus;
+      const commitFn = slot === 'clean' ? commitRecordedCleanHotkey : slot === 'qr' ? commitRecordedQRHotkey : commitRecordedHotkey;
 
       if (e.key === 'Escape') { stopFn(); return; }
       if (isModifier(e.key)) {
@@ -3499,7 +3624,9 @@ function wire() {
       if (!v.ok) { statusFn('error', v.message); return; }
       displayEl.textContent = prettyHotkey(accel);
       displayEl.classList.remove('recording');
-      if (slot === 'qr') qrRecordedAccel = accel; else recordedAccel = accel;
+      if (slot === 'clean') cleanRecordedAccel = accel;
+      else if (slot === 'qr') qrRecordedAccel = accel;
+      else recordedAccel = accel;
       commitFn(accel);
       return;
     }
@@ -3509,13 +3636,27 @@ function wire() {
       else if (updateOpen) closeUpdateCard();
       else if (editorOpen) closeEditor();
       else if (qrOpen) closeQR();
+      else if (awakeOpen) closeAwake();
       else if (settingsOpen) closeSettings();
       else window.restash.hideWindow();
       return;
     }
 
-    if (editorOpen || qrOpen || settingsOpen || updateOpen || starOpen) return;
+    if (editorOpen || qrOpen || settingsOpen || awakeOpen || updateOpen || starOpen) return;
 
+    const typing = e.target && e.target.closest && e.target.closest('input, textarea, [contenteditable="true"]');
+    if (!typing && eventMatchesAccel(e, state.cleanHotkey)) {
+      e.preventDefault();
+      noteLocalRecycleKey(true);
+      return;
+    }
+    // R opens Memory while Restash is already open. The shortcut's third press recycles.
+    if (!typing && e.key === 'r' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey
+        && document.body.classList.contains('mode-list') && menuPage !== 'memory') {
+      e.preventDefault();
+      showMenuPage('memory', true);
+      return;
+    }
     if (e.metaKey && e.key === ',') {
       e.preventDefault();
       openSettings();
@@ -3602,11 +3743,13 @@ function wire() {
   });
 
   // Each time the popover appears, reset state and focus the search box.
-  window.restash.onPopoverShown(() => {
+  window.restash.onPopoverShown((detail) => {
     // Always summon to a clean state. If a modal (Settings / Editor / QR) was
     // left open when the popover last auto-hid on blur, it would otherwise
     // still be on top — making the hotkey look like it "opens Settings".
+    const awakeWasOpen = $('awakeBackdrop') && !$('awakeBackdrop').classList.contains('hidden');
     document.querySelectorAll('.backdrop').forEach((b) => b.classList.add('hidden'));
+    if (awakeWasOpen) window.restash.awakePanel?.(false);
     state.search = '';
     searchEl.value = '';
     state.selectedId = null;
@@ -3619,13 +3762,1175 @@ function wire() {
     state.gridPageIdx = 0;
     refreshAccessUI();
     render();
-    focusSearch();
+    openSummonedMenu(detail);
   });
 
   // Apply the initial mode so the correct UI shell is shown before any
   // mode:set event arrives from main.
   applyMode('list');
+  wireMenuPager();
 }
+
+// ---------- Memory page (swipe right from the stash list) ----------
+let menuPage = 'stash';
+let memoryTimer = 0;
+let memoryConfirmId = null;
+let memoryActing = false;
+let memoryClearing = false;
+let memorySampleGen = 0;
+let memoryHot = null;
+let memorySnapshot = null;
+let memoryShift = null;
+let memoryShiftGen = 0;
+
+const MEM_LAP_MS = 5200;
+const MEM_AUTO = [
+  { bytes: 0, label: 'Off' },
+  { bytes: 2 * 1024 ** 3, label: '2 GB' },
+  { bytes: 4 * 1024 ** 3, label: '4 GB' },
+  { bytes: 6 * 1024 ** 3, label: '6 GB' },
+];
+
+function paintMenuRam(on) {
+  const btn = $('memMenuToggle');
+  if (!btn) return;
+  btn.setAttribute('aria-pressed', on !== false ? 'true' : 'false');
+}
+
+function paintAuto(bytes) {
+  const root = $('memAuto');
+  if (!root) return;
+  const current = MEM_AUTO.some((choice) => choice.bytes === bytes) ? bytes : 0;
+  for (const btn of root.querySelectorAll('button[data-bytes]')) {
+    btn.classList.toggle('on', Number(btn.dataset.bytes) === current);
+    btn.setAttribute('aria-pressed', btn.classList.contains('on') ? 'true' : 'false');
+  }
+}
+
+function buildAuto() {
+  const root = $('memAuto');
+  if (!root || root.childElementCount) return;
+  for (const choice of MEM_AUTO) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.dataset.bytes = String(choice.bytes);
+    btn.textContent = choice.label;
+    root.appendChild(btn);
+  }
+  paintAuto(state.memoryAutoBytes);
+}
+const MEM_PNG_ICON = /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/;
+const MEM_KINDS = [
+  {
+    id: 'free',
+    label: 'Free',
+    field: 'freeBytes',
+    text: 'Not holding anything. A small free number is normal, because macOS fills spare RAM with cache.',
+  },
+  {
+    id: 'app',
+    label: 'App',
+    field: 'appBytes',
+    text: 'Memory apps are using right now. Quitting an app returns this.',
+  },
+  {
+    id: 'wired',
+    label: 'Wired',
+    field: 'wiredBytes',
+    text: 'Locked by macOS. It cannot be compressed or moved out of RAM.',
+  },
+  {
+    id: 'compressed',
+    label: 'Compressed',
+    field: 'compressedBytes',
+    text: 'App memory squeezed smaller so more can stay in RAM.',
+  },
+  {
+    id: 'cache',
+    label: 'Cache',
+    field: 'cacheBytes',
+    text: 'Files kept ready to reopen. macOS gives this back first.',
+  },
+];
+
+function formatMem(bytes) {
+  if (!Number.isInteger(bytes) || bytes < 0) return '—';
+  const gb = bytes / (1024 ** 3);
+  if (gb >= 10) return `${gb.toFixed(0)} GB`;
+  if (gb >= 1) return `${gb.toFixed(1)} GB`;
+  return `${Math.max(1, Math.round(bytes / (1024 ** 2)))} MB`;
+}
+
+const MEM_SHIFT_FLOOR = 32 * 1024 * 1024;
+const MEM_SHIFT_HOLD_MS = 10000;
+
+function breakdownShift(before, after) {
+  if (!before || !after) return null;
+  const shift = {};
+  for (const kind of MEM_KINDS) {
+    const from = before[kind.field];
+    const to = after[kind.field];
+    if (!Number.isInteger(from) || !Number.isInteger(to)) continue;
+    const delta = to - from;
+    if (Math.abs(delta) < MEM_SHIFT_FLOOR) continue;
+    shift[kind.id] = delta;
+  }
+  return Object.keys(shift).length ? shift : null;
+}
+
+function formatShift(bytes) {
+  if (!Number.isInteger(bytes) || bytes === 0) return '';
+  return `${bytes > 0 ? '+' : '−'}${formatMem(Math.abs(bytes))}`;
+}
+
+// The plus and minus marks show where the last recycle moved RAM, then leave.
+function holdMemoryShift(shift) {
+  memoryShift = shift && Object.keys(shift).length ? shift : null;
+  const gen = ++memoryShiftGen;
+  if (!memoryShift) return;
+  setTimeout(() => {
+    if (gen !== memoryShiftGen || memoryClearing) return;
+    memoryShift = null;
+    if (memorySnapshot) paintMemory(memorySnapshot);
+  }, MEM_SHIFT_HOLD_MS);
+}
+
+let recycleStepAt = 0;
+let localRecycleDown = false;
+let localRecycleTimer = 0;
+const RECYCLE_HOLD_MS = 420;
+
+// The menu's own key events are a fallback for when the global shortcut is
+// not registered. A tap steps. Holding recycles. A message from the main
+// process wins, so one press is not counted twice.
+function noteLocalRecycleKey(down) {
+  if (!down) return;
+  if (localRecycleDown) return;
+  localRecycleDown = true;
+  localRecycleTimer = setTimeout(() => {
+    localRecycleTimer = 0;
+    localRecycleDown = false;
+    if (Date.now() - recycleStepAt < 280) return;
+    stepRecycleHotkey(false, true);
+  }, RECYCLE_HOLD_MS);
+}
+
+function finishLocalRecycleKey() {
+  if (!localRecycleDown && !localRecycleTimer) return;
+  const pending = localRecycleTimer;
+  localRecycleDown = false;
+  localRecycleTimer = 0;
+  if (pending) clearTimeout(pending);
+  if (!pending) return;
+  setTimeout(() => {
+    if (Date.now() - recycleStepAt < 280) return;
+    stepRecycleHotkey(false, false);
+  }, 60);
+}
+
+document.addEventListener('keyup', (e) => {
+  if (!localRecycleDown) return;
+  const key = e.key;
+  const modifier = key === 'Meta' || key === 'Control' || key === 'Alt' || key === 'Shift';
+  if (modifier || key.length === 1) finishLocalRecycleKey();
+});
+
+// First press opens Restash. The next opens Memory. The one after that recycles.
+// Holding the shortcut recycles without waiting for the later presses.
+function stepRecycleHotkey(opened, hold) {
+  if (localRecycleTimer) {
+    clearTimeout(localRecycleTimer);
+    localRecycleTimer = 0;
+  }
+  localRecycleDown = false;
+  const now = Date.now();
+  if (!hold && now - recycleStepAt < 280) return;
+  recycleStepAt = now;
+  const blocked = ['editorBackdrop', 'qrBackdrop', 'settingsBackdrop', 'awakeBackdrop', 'updateBackdrop', 'starBackdrop']
+    .some((id) => {
+      const el = $(id);
+      return el && !el.classList.contains('hidden');
+    });
+  if (blocked) return;
+  if (hold) {
+    document.body.classList.add('mode-list');
+    document.body.classList.remove('mode-grid', 'mode-qr');
+    showMenuPage('memory', false);
+    cleanMemory(true);
+    return;
+  }
+  if (opened || !document.body.classList.contains('mode-list')) {
+    showMenuPage('stash', false);
+    return;
+  }
+  if (menuPage !== 'memory') {
+    showMenuPage('memory', true);
+    return;
+  }
+  cleanMemory();
+}
+
+// A held recycle opens the menu on Memory. A later show event must not
+// send that opening back to the stash while the recycle is on screen.
+function openSummonedMenu(detail) {
+  if ((detail && detail.page === 'memory') || memoryClearing) {
+    showMenuPage('memory', false);
+    return;
+  }
+  showMenuPage('stash', false);
+  focusSearch();
+}
+
+function showMenuPage(page, animate) {
+  const track = $('menuTrack');
+  const memory = $('memoryPage');
+  const stash = $('stashPage');
+  if (!track || !memory || !stash) return;
+  const listMode = document.body.classList.contains('mode-list');
+  menuPage = page === 'memory' && listMode ? 'memory' : 'stash';
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  track.style.transition = animate && !reduce ? '' : 'none';
+  if (listMode) track.style.transform = menuPage === 'memory' ? 'translateX(0)' : 'translateX(-50%)';
+  memory.inert = menuPage !== 'memory';
+  stash.inert = menuPage === 'memory';
+  memory.toggleAttribute('aria-hidden', menuPage !== 'memory');
+  const jump = $('pageJump');
+  if (jump) {
+    const toMemory = menuPage !== 'memory';
+    jump.textContent = toMemory ? 'Memory' : 'Stash';
+    jump.title = toMemory ? 'Open Memory' : 'Back to Stash';
+    jump.setAttribute('aria-label', jump.title);
+  }
+  if (menuPage === 'memory') {
+    searchEl?.blur();
+    refreshMemory();
+    if (memoryTimer) clearInterval(memoryTimer);
+    memoryTimer = setInterval(refreshMemory, 2000);
+  } else {
+    if (memoryTimer) clearInterval(memoryTimer);
+    memoryTimer = 0;
+  }
+}
+
+async function refreshMemory() {
+  if (menuPage !== 'memory' || memoryActing || memoryClearing) return;
+  if (!window.restash || !window.restash.memoryStatus) return;
+  const gen = ++memorySampleGen;
+  try {
+    const status = await window.restash.memoryStatus();
+    if (gen !== memorySampleGen || memoryClearing || memoryActing || menuPage !== 'memory') return;
+    memorySnapshot = status;
+    paintMemory(status);
+  } catch {
+    if (gen !== memorySampleGen || memoryClearing || menuPage !== 'memory') return;
+    memorySnapshot = { supported: false };
+    paintMemory(memorySnapshot);
+  }
+}
+
+function paintMemory(status) {
+  const stateEl = $('memState');
+  const figure = $('memFigure');
+  const caption = $('memCaption');
+  const fill = $('memFill');
+  const meter = document.querySelector('.mem-meter');
+  const apps = $('memApps');
+  if (!stateEl || !figure || !apps) return;
+  const klass = status && status.classification;
+  const label = klass === 'short' ? 'Short' : klass === 'critical' ? 'Critical' : klass === 'fine' ? 'Fine' : 'Unknown';
+  stateEl.textContent = status && status.supported === false ? 'macOS' : label;
+  stateEl.classList.toggle('is-short', klass === 'short');
+  stateEl.classList.toggle('is-critical', klass === 'critical');
+  const free = status && status.breakdown && status.breakdown.freeBytes;
+  figure.textContent = Number.isInteger(free) && free >= 0
+    ? (free === 0 ? '0 MB' : formatMem(free))
+    : '—';
+  const physical = status && status.physicalBytes;
+  const totalEl = $('memTotal');
+  if (totalEl) totalEl.textContent = Number.isInteger(physical) && physical > 0 ? formatMem(physical) : '';
+  const available = status && status.availableBytes;
+  if (meter) {
+    meter.classList.toggle('is-short', klass === 'short');
+    meter.classList.toggle('is-critical', klass === 'critical');
+  }
+  const known = Number.isInteger(physical) && physical > 0 && Number.isInteger(available);
+  if (known) {
+    const used = Math.max(0, physical - available);
+    if (fill) fill.style.width = `${Math.max(0, Math.min(100, Math.round((used / physical) * 100)))}%`;
+  } else if (fill) {
+    fill.style.width = '0';
+  }
+  const splitOn = paintMemorySplit(status);
+  $('memoryPage')?.classList.toggle('has-breakdown', splitOn);
+  if (caption) {
+    caption.hidden = splitOn;
+    if (!splitOn) {
+      if (known) caption.textContent = `${formatMem(Math.max(0, physical - available))} in use of ${formatMem(physical)}`;
+      else caption.textContent = status && status.supported === false ? 'Memory runs on a Mac.' : 'Reading this Mac…';
+    }
+  }
+  apps.replaceChildren();
+  const rows = status && Array.isArray(status.rows) ? status.rows : [];
+  if (!rows.length) {
+    const empty = document.createElement('div');
+    empty.className = 'mem-empty';
+    empty.textContent = status && status.supported === false ? '' : 'No other apps are using much memory.';
+    if (empty.textContent) apps.appendChild(empty);
+    return;
+  }
+  const actionable = klass === 'fine' || klass === 'short' || klass === 'critical';
+  for (const row of rows) {
+    apps.appendChild(memoryRow({
+      ...row,
+      canQuit: actionable && row.canQuit,
+      canForceQuit: actionable && row.canForceQuit,
+    }));
+  }
+}
+
+function memoryIconSrc(icon) {
+  return typeof icon === 'string' && MEM_PNG_ICON.test(icon) ? icon : '';
+}
+
+function memoryMonogram(name) {
+  const text = String(name || 'App').trim();
+  const first = Array.from(text)[0] || 'A';
+  return first.toUpperCase();
+}
+
+function paintMemoryExplain() {
+  const explain = $('memExplain');
+  const kinds = $('memKinds');
+  const bar = $('memBar');
+  const hot = memoryHot;
+  if (kinds) {
+    for (const btn of kinds.querySelectorAll('.mem-kind')) {
+      btn.classList.toggle('is-hot', btn.dataset.kind === hot);
+    }
+  }
+  if (bar) {
+    for (const seg of bar.querySelectorAll('.mem-seg')) {
+      seg.classList.toggle('is-hot', seg.dataset.kind === hot);
+    }
+  }
+  const text = $('memExplainText');
+  if (!explain || !text) return;
+  const kind = MEM_KINDS.find((item) => item.id === hot);
+  if (kind) text.textContent = kind.text;
+  explain.classList.toggle('is-open', !!kind);
+}
+
+function memoryKindFocused(kinds) {
+  const active = document.activeElement;
+  if (!active || !kinds || !kinds.contains(active) || !active.classList.contains('mem-kind')) return null;
+  return active.dataset.kind || null;
+}
+
+function buildMemoryKinds(kinds) {
+  for (const kind of MEM_KINDS) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'mem-kind';
+    btn.dataset.kind = kind.id;
+    btn.setAttribute('aria-describedby', 'memExplain');
+    const label = document.createElement('span');
+    label.className = 'mem-kind-label';
+    label.textContent = kind.label;
+    const size = document.createElement('span');
+    size.className = 'mem-kind-size';
+    const delta = document.createElement('span');
+    delta.className = 'mem-kind-delta';
+    btn.append(label, size, delta);
+    btn.addEventListener('pointerenter', () => {
+      memoryHot = kind.id;
+      paintMemoryExplain();
+    });
+    btn.addEventListener('pointerleave', () => {
+      if (memoryHot !== kind.id) return;
+      memoryHot = memoryKindFocused(kinds);
+      paintMemoryExplain();
+    });
+    btn.addEventListener('focus', () => {
+      memoryHot = kind.id;
+      paintMemoryExplain();
+    });
+    btn.addEventListener('blur', () => {
+      if (memoryHot !== kind.id) return;
+      memoryHot = btn.matches(':hover') ? kind.id : null;
+      paintMemoryExplain();
+    });
+    kinds.appendChild(btn);
+  }
+}
+
+function paintMemorySplit(status) {
+  const split = $('memSplit');
+  const bar = $('memBar');
+  const kinds = $('memKinds');
+  const breakdown = status && status.breakdown;
+  if (!split || !bar || !kinds || !breakdown || typeof breakdown !== 'object' || Array.isArray(breakdown)) {
+    if (split) split.hidden = true;
+    memoryHot = null;
+    paintMemoryExplain();
+    return false;
+  }
+  split.hidden = false;
+  let total = 0;
+  for (const kind of MEM_KINDS) {
+    const bytes = breakdown[kind.field];
+    if (Number.isInteger(bytes) && bytes > 0) total += bytes;
+  }
+  bar.replaceChildren();
+  for (const kind of MEM_KINDS) {
+    const bytes = breakdown[kind.field];
+    if (!Number.isInteger(bytes) || bytes <= 0 || total <= 0) continue;
+    const seg = document.createElement('span');
+    seg.className = `mem-seg mem-seg-${kind.id}`;
+    seg.dataset.kind = kind.id;
+    seg.style.flex = `${bytes} 0 0`;
+    seg.style.minWidth = '4px';
+    seg.addEventListener('pointerenter', () => {
+      memoryHot = kind.id;
+      paintMemoryExplain();
+    });
+    seg.addEventListener('pointerleave', () => {
+      if (memoryHot !== kind.id) return;
+      memoryHot = memoryKindFocused(kinds);
+      paintMemoryExplain();
+    });
+    bar.appendChild(seg);
+  }
+  if (!kinds.childElementCount) buildMemoryKinds(kinds);
+  for (const kind of MEM_KINDS) {
+    const size = kinds.querySelector(`[data-kind="${kind.id}"] .mem-kind-size`);
+    const bytes = breakdown[kind.field];
+    if (size) {
+      size.textContent = !Number.isInteger(bytes) || bytes < 0
+        ? '—'
+        : bytes === 0 ? '0 MB' : formatMem(bytes);
+    }
+    const deltaEl = kinds.querySelector(`[data-kind="${kind.id}"] .mem-kind-delta`);
+    if (deltaEl) {
+      const delta = memoryShift && memoryShift[kind.id];
+      const text = formatShift(delta);
+      deltaEl.textContent = text;
+      deltaEl.classList.toggle('is-up', delta > 0);
+      deltaEl.classList.toggle('is-down', delta < 0);
+    }
+  }
+  paintMemoryExplain();
+  return true;
+}
+
+function memoryRow(row) {
+  const el = document.createElement('div');
+  el.className = 'mem-row';
+  if (memoryConfirmId === row.rowId) el.classList.add('is-confirm');
+  const iconSrc = memoryIconSrc(row.icon);
+  if (iconSrc) {
+    const img = document.createElement('img');
+    img.className = 'mem-logo';
+    img.alt = '';
+    img.draggable = false;
+    img.src = iconSrc;
+    el.appendChild(img);
+  } else {
+    const mark = document.createElement('span');
+    mark.className = 'mem-mark';
+    mark.textContent = memoryMonogram(row.name);
+    el.appendChild(mark);
+  }
+  const name = document.createElement('div');
+  name.className = 'mem-name';
+  name.textContent = row.name || 'App';
+  const size = document.createElement('div');
+  size.className = 'mem-size';
+  size.textContent = formatMem(row.rssBytes);
+  const actions = document.createElement('div');
+  actions.className = 'mem-actions';
+  if (memoryConfirmId === row.rowId) {
+    const ask = document.createElement('button');
+    ask.type = 'button';
+    ask.className = 'mem-quit is-danger';
+    ask.textContent = 'Force Quit';
+    ask.addEventListener('click', () => runMemoryAction('force', row));
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'mem-cancel';
+    cancel.textContent = 'Cancel';
+    cancel.addEventListener('click', () => {
+      memoryConfirmId = null;
+      if (memorySnapshot) paintMemory(memorySnapshot);
+    });
+    actions.append(ask, cancel);
+  } else {
+    if (row.canQuit) {
+      const quit = document.createElement('button');
+      quit.type = 'button';
+      quit.className = 'mem-quit';
+      quit.textContent = 'Quit';
+      quit.addEventListener('click', () => runMemoryAction('quit', row));
+      actions.appendChild(quit);
+    }
+    if (row.canForceQuit) {
+      const force = document.createElement('button');
+      force.type = 'button';
+      force.className = 'mem-force';
+      force.textContent = 'Force Quit';
+      force.addEventListener('click', () => {
+        memoryConfirmId = row.rowId;
+        if (memorySnapshot) paintMemory(memorySnapshot);
+      });
+      actions.appendChild(force);
+    }
+  }
+  el.append(name, size);
+  if (actions.childElementCount) el.appendChild(actions);
+  return el;
+}
+
+function memoryResult(text) {
+  const el = $('memResult');
+  if (el) el.textContent = text || '';
+}
+
+async function runMemoryAction(kind, row) {
+  if (memoryActing) return;
+  memoryActing = true;
+  memoryConfirmId = null;
+  memoryResult(kind === 'force' ? 'Force Quit' : 'Quit');
+  const call = kind === 'force' ? window.restash.memoryForceQuit : window.restash.memoryQuit;
+  try {
+    const result = await call(row.rowId);
+    const before = formatMem(result && result.beforeBytes);
+    const after = formatMem(result && result.afterBytes);
+    const measured = result && Number.isInteger(result.beforeBytes) && Number.isInteger(result.afterBytes)
+      ? ` Available ${before} → ${after}.`
+      : '';
+    memoryResult(`${(result && result.message) || 'Done.'}${measured}`);
+  } catch {
+    memoryResult('That did not finish.');
+  } finally {
+    memoryActing = false;
+    refreshMemory();
+  }
+}
+
+async function cleanMemory(fromHold) {
+  if (memoryActing || memoryClearing) return;
+  if (!window.restash || !window.restash.memoryStatus) return;
+  const showActivity = !!fromHold;
+  memoryClearing = true;
+  holdMemoryShift(null);
+  const beforeBreak = memorySnapshot && memorySnapshot.breakdown;
+  const gen = ++memorySampleGen;
+  memoryResult('Recycling…');
+  const btn = $('memClean');
+  const page = $('memoryPage');
+  if (btn) {
+    btn.disabled = true;
+    btn.setAttribute('aria-busy', 'true');
+  }
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (showActivity) window.restash.memoryActivity?.(true, reduce)?.catch(() => {});
+  if (!reduce) {
+    const pager = $('menuPager');
+    if (pager) pager.scrollTop = 0;
+    page?.style.setProperty('--mem-lap', `${MEM_LAP_MS}ms`);
+    page?.classList.add('is-clearing');
+    await new Promise((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(resolve));
+    });
+  }
+  const started = Date.now();
+  let status = { supported: false };
+  let disk = null;
+  try {
+    if (window.restash.memoryClean) {
+      try { disk = await window.restash.memoryClean(); } catch { disk = null; }
+    }
+    try {
+      const mem = await window.restash.memoryStatus();
+      if (mem) status = mem;
+    } catch { /* the result line still reports the clean */ }
+  } catch {
+    status = { supported: false };
+  }
+  try {
+    if (!reduce) {
+      const elapsed = Date.now() - started;
+      const into = elapsed % MEM_LAP_MS;
+      const remain = into === 0 ? 0 : MEM_LAP_MS - into;
+      // Finish the first out-and-back. After that, only coast when the
+      // return is already close, so a finished recycle does not start again.
+      const left = elapsed < MEM_LAP_MS || remain <= 1400 ? remain : 0;
+      if (left > 0) await new Promise((resolve) => setTimeout(resolve, left));
+    }
+    if (gen === memorySampleGen) {
+      memorySnapshot = status;
+      holdMemoryShift(breakdownShift(beforeBreak, status && status.breakdown));
+      paintMemory(status);
+      memoryResult((disk && disk.message) || 'Recycle did not finish.');
+    }
+  } finally {
+    if (showActivity) window.restash.memoryActivity?.(false)?.catch(() => {});
+    page?.classList.remove('is-clearing');
+    memoryClearing = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.removeAttribute('aria-busy');
+    }
+  }
+}
+
+function wireMenuPager() {
+  const pager = $('menuPager');
+  const track = $('menuTrack');
+  if (!pager || !track) return;
+  let tracking = false;
+  let locked = false;
+  let startX = 0;
+  let startY = 0;
+  let dx = 0;
+
+  function listPager() {
+    return document.body.classList.contains('mode-list') && !document.body.classList.contains('modal-open');
+  }
+
+  pager.addEventListener('pointerdown', (e) => {
+    if (!listPager() || e.button !== 0) return;
+    if (e.target.closest('input, textarea, button, a')) return;
+    tracking = true;
+    locked = false;
+    dx = 0;
+    startX = e.clientX;
+    startY = e.clientY;
+  });
+  pager.addEventListener('pointermove', (e) => {
+    if (!tracking) return;
+    const x = e.clientX - startX;
+    const y = e.clientY - startY;
+    if (!locked) {
+      if (Math.abs(x) < 8 && Math.abs(y) < 8) return;
+      if (Math.abs(y) > Math.abs(x)) { tracking = false; return; }
+      locked = true;
+      pager.setPointerCapture?.(e.pointerId);
+      track.style.transition = 'none';
+    }
+    dx = x;
+    const width = pager.clientWidth || 1;
+    const base = menuPage === 'memory' ? 0 : -width;
+    let next = base + dx;
+    if (next > 0) next *= 0.35;
+    if (next < -width) next = -width + (next + width) * 0.35;
+    track.style.transform = `translateX(${next}px)`;
+  });
+  const end = () => {
+    if (!tracking) return;
+    const wasLocked = locked;
+    const moved = dx;
+    tracking = false;
+    locked = false;
+    if (!wasLocked) return;
+    const width = pager.clientWidth || 1;
+    if (menuPage === 'stash' && moved > width * 0.18) showMenuPage('memory', true);
+    else if (menuPage === 'memory' && moved < -width * 0.18) showMenuPage('stash', true);
+    else showMenuPage(menuPage, true);
+  };
+  pager.addEventListener('pointerup', end);
+  pager.addEventListener('pointercancel', end);
+
+  // A trackpad swipe is a horizontal wheel, not a pointer drag. With macOS
+  // natural scrolling, fingers moving right report a negative deltaX, and
+  // the page to the left (Memory) follows the finger.
+  let wheelX = 0;
+  let wheelAt = 0;
+  let wheelLock = 0;
+  pager.addEventListener('wheel', (e) => {
+    if (!listPager()) return;
+    const now = Date.now();
+    const dx = e.deltaMode === 1 ? e.deltaX * 16 : e.deltaX;
+    const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+    if (now < wheelLock) {
+      if (Math.abs(dx) > Math.abs(dy)) e.preventDefault();
+      return;
+    }
+    if (now - wheelAt > 160) wheelX = 0;
+    wheelAt = now;
+    if (Math.abs(dy) > Math.abs(dx)) {
+      wheelX = 0;
+      return;
+    }
+    wheelX += dx;
+    if (Math.abs(wheelX) < 48) return;
+    e.preventDefault();
+    const direction = wheelX;
+    wheelX = 0;
+    wheelLock = now + 500;
+    if (direction < 0 && menuPage === 'stash') showMenuPage('memory', true);
+    else if (direction > 0 && menuPage === 'memory') showMenuPage('stash', true);
+  }, { passive: false });
+
+  $('pageJump')?.addEventListener('click', () => {
+    if (!listPager()) return;
+    showMenuPage(menuPage === 'memory' ? 'stash' : 'memory', true);
+  });
+  $('memClean')?.addEventListener('click', () => {
+    cleanMemory();
+  });
+  $('memSettings')?.addEventListener('click', () => openSettings('memory'));
+  buildAuto();
+  $('memMenuToggle')?.addEventListener('click', async () => {
+    const btn = $('memMenuToggle');
+    if (!btn || !window.restash.memoryMenu) return;
+    const next = btn.getAttribute('aria-pressed') !== 'true';
+    try {
+      const result = await window.restash.memoryMenu(next);
+      if (result && result.ok) {
+        state.memoryMenuRam = result.memoryMenuRam !== false;
+        paintMenuRam(state.memoryMenuRam);
+      }
+    } catch { /* the switch stays where it was */ }
+  });
+  $('memAuto')?.addEventListener('click', async (e) => {
+    const btn = e.target.closest('button[data-bytes]');
+    if (!btn || !window.restash.memoryAuto) return;
+    const bytes = Number(btn.dataset.bytes);
+    try {
+      const result = await window.restash.memoryAuto(bytes);
+      if (result && result.ok) {
+        state.memoryAutoBytes = result.memoryAutoBytes;
+        paintAuto(state.memoryAutoBytes);
+      }
+    } catch { /* the choice stays where it was */ }
+  });
+  showMenuPage('stash', false);
+}
+
+// ---------- Awake (macOS lid-closed sessions) ----------
+let awakeStatus = null;
+let awakeSeconds = 3600;
+let awakeDefaultApplied = false;
+let awakeBusy = false;
+let awakeShownEnd = null;
+let awakeReturnTimer = 0;
+let awakeOutTimer = 0;
+let awakeIntroCount = null;
+let awakeTourGen = 0;
+let awakeTourTimers = [];
+let awakeSwapTimer = 0;
+let awakeInTimer = 0;
+let awakePulseTimer = 0;
+
+const AWAKE_RETURN_MS = 6500;
+const AWAKE_TOUR = [
+  { id: 'time', cap: 'Pick a time', ms: 2500 },
+  { id: 'tap', cap: 'Tap Keep It Awake', ms: 2500 },
+  { id: 'lid', cap: 'Close the screen', ms: 2400 },
+  { id: 'bot', cap: 'Agents keep working', ms: 2700 },
+];
+
+function formatAwakeLeft(totalSec) {
+  const s = Math.max(0, Math.floor(Number(totalSec) || 0));
+  const hours = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = s % 60;
+  const pad = (n) => String(n).padStart(2, '0');
+  if (hours > 0) return `${hours}:${pad(mins)}:${pad(secs)}`;
+  return `${mins}:${pad(secs)}`;
+}
+
+function awakeReady(status) {
+  return !!(status && status.setup && status.setup.sudoers && status.setup.agent);
+}
+
+function awakeIntroSeen() {
+  if (awakeIntroCount != null) return awakeIntroCount;
+  try { return Number(localStorage.getItem('restash-awake-intro-2') || 0); }
+  catch { return 0; }
+}
+
+function markAwakeIntro() {
+  const n = Math.min(2, awakeIntroSeen() + 1);
+  awakeIntroCount = n;
+  try { localStorage.setItem('restash-awake-intro-2', String(n)); } catch { /* private mode */ }
+  syncAwakeFooter();
+  return n;
+}
+
+function setAwakeWait(on) {
+  const wait = $('awakeWait');
+  if (!wait) return;
+  wait.classList.toggle('is-on', !!on);
+  wait.setAttribute('aria-hidden', on ? 'false' : 'true');
+}
+
+function takeAwakeStatus(status) {
+  awakeStatus = status || { supported: false };
+  if (!awakeDefaultApplied && awakeStatus.defaultSeconds) {
+    awakeSeconds = awakeStatus.defaultSeconds;
+    awakeDefaultApplied = true;
+  }
+  if (awakeStatus.phase === 'active' || awakeStatus.phase === 'ending') setAwakeWait(false);
+  renderAwake();
+}
+
+function syncAwakeFooter() {
+  const btn = $('awakeBtn');
+  const status = awakeStatus;
+  if (!btn) return;
+  const footerEnd = $('footerEnd');
+  if (!status || !status.supported) {
+    btn.classList.add('hidden');
+    footerEnd?.classList.add('hidden');
+    return;
+  }
+  const sessionOn = status.phase === 'active' || status.phase === 'ending' || status.phase === 'starting';
+  const label = $('awakeBtnLabel');
+  if (label) label.textContent = 'Awake';
+  const time = $('awakeBtnTime');
+  if (time) {
+    time.textContent = (status.phase === 'active' && status.remainingSec != null)
+      ? formatAwakeLeft(status.remainingSec)
+      : (sessionOn ? '…' : '');
+  }
+  btn.classList.remove('hidden');
+  btn.classList.toggle('awake-live', sessionOn);
+  footerEnd?.classList.toggle('hidden', !sessionOn);
+  $('awakeNew')?.classList.toggle('is-gone', sessionOn || awakeIntroSeen() >= 2);
+  if (footerEnd) footerEnd.disabled = awakeBusy || status.phase === 'ending' || status.phase === 'starting';
+  if (status.phase === 'blocked') btn.title = status.message || 'Awake needs attention';
+  else if (sessionOn) btn.title = 'Awake session';
+  else btn.title = 'Keep this Mac awake';
+}
+
+function renderAwakeButton() {
+  syncAwakeFooter();
+}
+
+function mountAwakeSheet() {
+  const host = $('awakeBody');
+  if (!host || host.dataset.mounted) return;
+  host.dataset.mounted = '1';
+  const hours = Math.floor(awakeSeconds / 3600);
+  const mins = Math.floor((awakeSeconds % 3600) / 60);
+  host.innerHTML = `
+    <p class="awake-lead" id="awakeLead">
+      <span class="lead-line is-on" id="leadIdle">Keep your machine awake <span class="quiet">while it's closed</span></span>
+      <span class="lead-line" id="leadReady">Awake is now activated.<span class="quiet">You can close your laptop.</span></span>
+    </p>
+    <p class="awake-note" id="awakeNote"></p>
+    <div class="time-stage">
+      <div class="awake-clock is-on" id="awakeClock">
+        <label class="awake-unit">
+          <input id="awakeHours" type="number" min="0" max="720" inputmode="numeric" value="${hours}" aria-label="Hours" />
+          <span>hours</span>
+        </label>
+        <span class="awake-colon">:</span>
+        <label class="awake-unit">
+          <input id="awakeMinutes" type="number" min="0" max="59" inputmode="numeric" value="${String(mins).padStart(2, '0')}" aria-label="Minutes" />
+          <span>min</span>
+        </label>
+      </div>
+      <div class="awake-count" id="awakeCount"></div>
+    </div>`;
+}
+
+function setAwakeOn(el, on) {
+  if (el) el.classList.toggle('is-on', !!on);
+}
+
+function paintAwakeSheet(animate) {
+  mountAwakeSheet();
+  const status = awakeStatus || {};
+  const counting = status.phase === 'active' || status.phase === 'ending';
+  const showEnd = counting || status.phase === 'blocked';
+  setAwakeOn($('leadIdle'), !counting);
+  setAwakeOn($('leadReady'), counting);
+  setAwakeOn($('awakeClock'), !counting);
+  setAwakeOn($('awakeCount'), counting);
+  setAwakeOn($('awakePrimaryBtn'), !showEnd);
+  setAwakeOn($('awakeEnd'), showEnd);
+  const count = $('awakeCount');
+  if (count && counting) count.textContent = formatAwakeLeft(status.remainingSec);
+  const note = $('awakeNote');
+  if (note) {
+    let text = '';
+    let bad = false;
+    if (status.phase === 'blocked') {
+      text = status.message || 'Awake needs attention.';
+      bad = true;
+    } else if (status.phase === 'starting') {
+      text = 'Turning sleep off…';
+    } else if (!counting && status.warning) {
+      text = status.warning;
+    }
+    note.textContent = text;
+    note.classList.toggle('bad', bad);
+  }
+  const label = $('awakeCtaLabel');
+  if (label) label.textContent = 'Keep It Awake';
+  const primary = $('awakePrimaryBtn');
+  if (primary) primary.disabled = awakeBusy || status.phase === 'starting';
+  const end = $('awakeEnd');
+  if (end) end.disabled = awakeBusy || status.phase === 'ending';
+  const remove = $('awakeRemoveBtn');
+  if (remove) {
+    const showRemove = !showEnd && status.phase !== 'starting' && status.setup && (status.setup.sudoers || status.setup.agent);
+    remove.classList.toggle('hidden', !showRemove);
+  }
+  if (animate && awakeShownEnd !== null && awakeShownEnd !== showEnd) pulseAwakeSwap();
+  awakeShownEnd = showEnd;
+}
+
+function pulseAwakeSwap() {
+  const sheet = $('awakeBackdrop');
+  if (!sheet) return;
+  sheet.classList.remove('is-swap');
+  if (awakeSwapTimer) clearTimeout(awakeSwapTimer);
+  void sheet.offsetWidth;
+  sheet.classList.add('is-swap');
+  awakeSwapTimer = setTimeout(() => sheet.classList.remove('is-swap'), 320);
+}
+
+function renderAwake() {
+  syncAwakeFooter();
+  const backdrop = $('awakeBackdrop');
+  if (!backdrop || backdrop.classList.contains('hidden')) return;
+  paintAwakeSheet(true);
+}
+
+function cancelAwakeReturn() {
+  if (awakeReturnTimer) clearTimeout(awakeReturnTimer);
+  awakeReturnTimer = 0;
+}
+
+function stopAwakeTour() {
+  awakeTourGen += 1;
+  awakeTourTimers.forEach(clearTimeout);
+  awakeTourTimers = [];
+  const tour = $('awakeTour');
+  if (!tour) return;
+  tour.classList.remove('is-on', 'is-closing');
+  tour.setAttribute('aria-hidden', 'true');
+}
+
+function closeAwake() {
+  cancelAwakeReturn();
+  stopAwakeTour();
+  setAwakeWait(false);
+  const sheet = $('awakeBackdrop');
+  if (awakeOutTimer) { clearTimeout(awakeOutTimer); awakeOutTimer = 0; }
+  sheet?.classList.remove('is-in', 'is-swap', 'is-out');
+  sheet?.classList.add('hidden');
+  awakeShownEnd = null;
+  window.restash.awakePanel?.(false);
+  focusSearch();
+}
+
+function returnAwakeToList() {
+  const sheet = $('awakeBackdrop');
+  if (!sheet || sheet.classList.contains('hidden') || sheet.classList.contains('is-out')) return;
+  sheet.classList.remove('is-in', 'is-swap');
+  void sheet.offsetWidth;
+  sheet.classList.add('is-out');
+  if (awakeOutTimer) clearTimeout(awakeOutTimer);
+  awakeOutTimer = setTimeout(() => {
+    awakeOutTimer = 0;
+    closeAwake();
+  }, 320);
+}
+
+function scheduleAwakeReturn() {
+  cancelAwakeReturn();
+  awakeReturnTimer = setTimeout(() => {
+    awakeReturnTimer = 0;
+    if (!awakeStatus || awakeStatus.phase !== 'active') return;
+    returnAwakeToList();
+  }, AWAKE_RETURN_MS);
+}
+
+function openAwake() {
+  const backdrop = $('awakeBackdrop');
+  if (!backdrop || !awakeStatus || !awakeStatus.supported) return;
+  const wasClosed = backdrop.classList.contains('hidden');
+  cancelAwakeReturn();
+  if (awakeOutTimer) { clearTimeout(awakeOutTimer); awakeOutTimer = 0; }
+  backdrop.classList.remove('hidden', 'is-out');
+  window.restash.awakePanel?.(true);
+  if (wasClosed) awakeShownEnd = null;
+  paintAwakeSheet(false);
+  syncAwakeFooter();
+  if (wasClosed) {
+    backdrop.classList.remove('is-in');
+    void backdrop.offsetWidth;
+    backdrop.classList.add('is-in');
+    if (awakeInTimer) clearTimeout(awakeInTimer);
+    awakeInTimer = setTimeout(() => backdrop.classList.remove('is-in'), 280);
+  }
+  const busy = awakeStatus.phase === 'active' || awakeStatus.phase === 'starting' || awakeStatus.phase === 'ending';
+  if (wasClosed && !busy && awakeIntroSeen() < 2) playAwakeTour();
+}
+
+function readAwakeClock() {
+  const hours = Math.max(0, parseInt($('awakeHours')?.value, 10) || 0);
+  const mins = Math.min(59, Math.max(0, parseInt($('awakeMinutes')?.value, 10) || 0));
+  const sec = hours * 3600 + mins * 60;
+  if (sec >= 60) awakeSeconds = Math.min(sec, 30 * 86400);
+}
+
+function showTourFrame(scene) {
+  const known = AWAKE_TOUR.some((item) => item.id === scene) ? scene : 'time';
+  document.querySelectorAll('.tour-scene').forEach((el) => {
+    el.classList.toggle('is-on', el.dataset.scene === known);
+  });
+  const item = AWAKE_TOUR.find((entry) => entry.id === known);
+  const cap = $('tourCap');
+  if (cap && item) cap.textContent = item.cap;
+  const index = AWAKE_TOUR.findIndex((entry) => entry.id === known);
+  const dots = $('tourDots');
+  if (dots) [...dots.children].forEach((dot, i) => dot.classList.toggle('is-on', i === index));
+}
+
+function pulseAwakeCta() {
+  const cta = $('awakePrimaryBtn');
+  if (!cta || !cta.classList.contains('is-on')) return;
+  cta.classList.remove('is-pulse');
+  void cta.offsetWidth;
+  cta.classList.add('is-pulse');
+  if (awakePulseTimer) clearTimeout(awakePulseTimer);
+  awakePulseTimer = setTimeout(() => cta.classList.remove('is-pulse'), 2900);
+}
+
+function finishAwakeTour() {
+  const tour = $('awakeTour');
+  if (!tour) return;
+  tour.classList.remove('is-on', 'is-closing');
+  tour.setAttribute('aria-hidden', 'true');
+  const backdrop = $('awakeBackdrop');
+  const open = backdrop && !backdrop.classList.contains('hidden');
+  const phase = awakeStatus && awakeStatus.phase;
+  if (open && phase !== 'active' && phase !== 'ending' && phase !== 'starting' && phase !== 'blocked') pulseAwakeCta();
+}
+
+function endAwakeTour() {
+  awakeTourGen += 1;
+  awakeTourTimers.forEach(clearTimeout);
+  awakeTourTimers = [];
+  const tour = $('awakeTour');
+  if (!tour || !tour.classList.contains('is-on') || tour.classList.contains('is-closing')) {
+    if (tour && !tour.classList.contains('is-on')) finishAwakeTour();
+    return;
+  }
+  tour.classList.add('is-closing');
+  tour.setAttribute('aria-hidden', 'true');
+  awakeTourTimers.push(setTimeout(finishAwakeTour, 460));
+}
+
+function playAwakeTour() {
+  const tour = $('awakeTour');
+  if (!tour || tour.classList.contains('is-on')) return;
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    markAwakeIntro();
+    pulseAwakeCta();
+    return;
+  }
+  markAwakeIntro();
+  const mine = ++awakeTourGen;
+  tour.classList.add('is-on');
+  tour.setAttribute('aria-hidden', 'false');
+  showTourFrame(AWAKE_TOUR[0].id);
+  let at = 0;
+  for (let i = 1; i < AWAKE_TOUR.length; i++) {
+    at += AWAKE_TOUR[i - 1].ms;
+    const scene = AWAKE_TOUR[i].id;
+    awakeTourTimers.push(setTimeout(() => {
+      if (awakeTourGen !== mine) return;
+      showTourFrame(scene);
+    }, at));
+  }
+  at += AWAKE_TOUR[AWAKE_TOUR.length - 1].ms;
+  awakeTourTimers.push(setTimeout(() => {
+    if (awakeTourGen !== mine) return;
+    endAwakeTour();
+  }, at));
+}
+
+async function runAwake(action, opts) {
+  if (awakeBusy) return;
+  awakeBusy = true;
+  if (opts && opts.armReturn) setAwakeWait(true);
+  paintAwakeSheet($('awakeBackdrop') && !$('awakeBackdrop').classList.contains('hidden'));
+  syncAwakeFooter();
+  let result = null;
+  try {
+    result = await action();
+    if (result && result.ok === false && result.message) toast(result.message);
+  } catch (err) {
+    toast(err && err.message ? err.message : 'Awake failed');
+  } finally {
+    awakeBusy = false;
+    const started = opts && opts.armReturn && result && result.ok && result.code === 'active';
+    if (!started) setAwakeWait(false);
+    try { takeAwakeStatus(await window.restash.awakeStatus()); } catch { syncAwakeFooter(); }
+    if (started) {
+      setAwakeWait(false);
+      const backdrop = $('awakeBackdrop');
+      if (backdrop && !backdrop.classList.contains('hidden')) scheduleAwakeReturn();
+    }
+  }
+}
+
+function wireAwake() {
+  const body = $('awakeBody');
+  if (!body || body.dataset.wired) return;
+  body.dataset.wired = '1';
+  body.addEventListener('input', (e) => {
+    if (e.target.id === 'awakeHours' || e.target.id === 'awakeMinutes') readAwakeClock();
+  });
+  body.addEventListener('focusout', (e) => {
+    if (e.target.id !== 'awakeMinutes') return;
+    const n = Math.min(59, Math.max(0, parseInt(e.target.value, 10) || 0));
+    e.target.value = String(n).padStart(2, '0');
+  });
+  $('awakeCloseBtn')?.addEventListener('click', () => {
+    stopAwakeTour();
+    cancelAwakeReturn();
+    returnAwakeToList();
+  });
+  $('awakeBackdrop')?.addEventListener('click', (e) => {
+    if (e.target === $('awakeBackdrop')) {
+      stopAwakeTour();
+      cancelAwakeReturn();
+      returnAwakeToList();
+    }
+  });
+  $('tourSkip')?.addEventListener('click', endAwakeTour);
+  $('awakeEnd')?.addEventListener('click', () => {
+    cancelAwakeReturn();
+    runAwake(() => window.restash.awakeEnd());
+  });
+  $('footerEnd')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    cancelAwakeReturn();
+    runAwake(() => window.restash.awakeEnd());
+  });
+  $('awakePrimaryBtn')?.addEventListener('click', () => {
+    $('awakePrimaryBtn')?.classList.remove('is-pulse');
+    if (awakeBusy) return;
+    if (awakeStatus && (awakeStatus.phase === 'active' || awakeStatus.phase === 'starting' || awakeStatus.phase === 'ending')) return;
+    readAwakeClock();
+    runAwake(async () => {
+      if (!awakeReady(awakeStatus)) {
+        const setup = await window.restash.awakeSetup();
+        if (!setup || setup.ok === false) return setup;
+      }
+      return window.restash.awakeStart(awakeSeconds);
+    }, { armReturn: true });
+  });
+  $('awakeRemoveBtn')?.addEventListener('click', () => runAwake(() => window.restash.awakeRemoveSetup()));
+}
+
 
 // ---------- boot ----------
 (async function init() {
@@ -3661,6 +4966,12 @@ function wire() {
     const s = await window.restash.loadSettings();
     state.hotkey   = s.currentHotkey   || s.hotkey   || state.hotkey;
     state.qrHotkey = s.currentQRHotkey || s.qrHotkey || state.qrHotkey || 'Command+Shift+F';
+    state.cleanHotkey = s.currentCleanHotkey || s.cleanHotkey || state.cleanHotkey;
+    state.memoryAutoBytes = Number.isInteger(s.memoryAutoBytes) ? s.memoryAutoBytes : 0;
+    state.memoryMenuRam = s.memoryMenuRam !== false;
+    setCleanHotkeyDisplay(state.cleanHotkey);
+    paintAuto(state.memoryAutoBytes);
+    paintMenuRam(state.memoryMenuRam);
     state.menuSize    = s.menuSize || null;
     state.gridSize    = s.gridSize || null;
     state.clipHistoryMax = (typeof s.clipboardHistoryMax === 'number') ? s.clipboardHistoryMax : 3;
@@ -3731,6 +5042,9 @@ function wire() {
   }
 
   wire();
+  wireAwake();
+  try { takeAwakeStatus(await window.restash.awakeStatus()); } catch { renderAwakeButton(); }
+  window.restash.onAwakeStatus?.((status) => takeAwakeStatus(status));
   updateHintBar();
   await refreshAccessUI();
   render();

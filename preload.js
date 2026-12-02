@@ -20,7 +20,7 @@ contextBridge.exposeInMainWorld('restash', {
   revealFile: (storedPath) => ipcRenderer.invoke('file:reveal', storedPath),
   // Copy a by-reference (video/oversized) recent to ~/Downloads on demand.
   saveFileCopy: (p) => ipcRenderer.invoke('file:saveCopy', p),
-  onPopoverShown: (cb) => ipcRenderer.on('popover:shown', cb),
+  onPopoverShown: (cb) => ipcRenderer.on('popover:shown', (_e, detail) => cb(detail || {})),
 
   // Environment kind: capture the current workspace + open a whole env.
   listApps: () => ipcRenderer.invoke('apps:list'),
@@ -84,4 +84,30 @@ contextBridge.exposeInMainWorld('restash', {
   // Live GitHub star count for the ★ footer button / Support card.
   getStars: () => ipcRenderer.invoke('github:stars'),
   quit: () => ipcRenderer.invoke('app:quit'),
+
+  // Awake — timed lid-closed sessions. macOS only; other platforms get
+  // { supported: false } and the button stays hidden.
+  awakeStatus: () => ipcRenderer.invoke('awake:status'),
+  awakeSetup: () => ipcRenderer.invoke('awake:setup'),
+  awakeStart: (seconds) => ipcRenderer.invoke('awake:start', seconds),
+  awakeExtend: (seconds) => ipcRenderer.invoke('awake:extend', seconds),
+  awakeEnd: () => ipcRenderer.invoke('awake:end'),
+  awakeConfig: (partial) => ipcRenderer.invoke('awake:config', partial),
+  awakeRemoveSetup: () => ipcRenderer.invoke('awake:remove-setup'),
+  awakePanel: (open) => ipcRenderer.invoke('awake:panel', !!open),
+  onAwakeStatus: (cb) => ipcRenderer.on('awake:status', (_e, status) => cb(status)),
+  onOpenAwake: (cb) => ipcRenderer.on('open:awake', cb),
+
+  // Memory page — live readings plus Quit / Force Quit. macOS only.
+  memoryStatus: () => ipcRenderer.invoke('memory:status'),
+  memoryClean: () => ipcRenderer.invoke('memory:clean'),
+  memoryAuto: (bytes) => ipcRenderer.invoke('memory:auto', bytes),
+  memoryMenu: (on) => ipcRenderer.invoke('memory:menu', !!on),
+  memoryActivity: (on, reduce) => ipcRenderer.invoke('memory:activity', { on: !!on, reduce: !!reduce }),
+  memoryQuit: (rowId) => ipcRenderer.invoke('memory:quit', rowId),
+  memoryForceQuit: (rowId) => ipcRenderer.invoke('memory:force-quit', rowId),
+  onMemoryHotkey: (cb) => ipcRenderer.on('memory:hotkey', (_e, detail) => cb(detail)),
+  onMemoryAuto: (cb) => ipcRenderer.on('memory:auto-result', (_e, result) => cb(result)),
+  setCleanHotkey: (accel) => ipcRenderer.invoke('cleanHotkey:set', accel),
+  resetCleanHotkey: () => ipcRenderer.invoke('cleanHotkey:reset'),
 });

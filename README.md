@@ -78,6 +78,9 @@ app had focus — Mail, a terminal, a wallet, a DM.
 | 📎 **Multi-file items** | Stash a set of files; one paste attaches all of them in Finder, Mail, or Slack. |
 | 🪙 **Crypto-aware** | Wallet items show authentic chain badges (BTC, ETH, SOL +7) and middle-truncate long addresses. |
 | 🌗 **Light & dark** | A clean off-white flat design, both modes. |
+| ◎ **Awake** | A timed session that keeps a MacBook awake with the lid closed, for an agent that still has work to do. |
+| 🧠 **Memory** | Free memory, where it sits, and the apps using it. One switch from the stash. |
+| ♻️ **Recycle** | Clears rebuildable caches and brings free memory back. ⌘R steps there. Hold ⌘R to open Memory and recycle. |
 
 ## How it works
 
@@ -89,6 +92,43 @@ app had focus — Mail, a terminal, a wallet, a DM.
 
 Restash captures the frontmost app before it opens, then re-focuses it and
 posts `⌘V` — so the paste always lands where you meant it to.
+
+## Awake
+
+On a MacBook, **Awake** keeps the machine from sleeping with the lid closed for a time you choose, so an agent can finish work you already started. You set the end time. Closing the lid leaves the session running, and opening the lid leaves it running too. At the deadline Restash turns sleep back on. If the lid is closed and no external display is connected, it then asks macOS to sleep.
+
+In the menu, choose a duration and tap **Keep It Awake**. The first time, macOS asks for your password. The sheet then says the Mac is awake and you can close it, and returns to the list while the countdown keeps running in the menu bar and on the list. End is on that sheet, on the list, and on the Restash tray menu.
+
+Setup asks for your password once. It installs a sudoers rule for exactly two commands: turn system sleep off, and turn it back on (`pmset -a disablesleep`). The rule is for your user, so any program running as you can use those two commands. A launchd helper checks about once a minute. If Restash quits or crashes, the Mac stays awake until the deadline, and the helper turns sleep back on. The battery floor (default 10%, or 0 to leave the deadline in charge) is checked only while Restash is open.
+
+Put the Mac on a hard, ventilated surface. A closed bag can overheat it, and the timer is not a heat guarantee. [Apple’s ventilation note](https://support.apple.com/en-us/102336).
+
+The menu-bar app also answers a small command line, using the Restash binary:
+
+```bash
+Restash --awake status
+Restash --awake start 90m
+Restash --awake extend 30m
+Restash --awake end
+```
+
+A duration is a number of seconds, or a value like `90m`, `2h`, or `1d`. The shortest session is one minute. The longest is 30 days.
+
+The safety shape — write the session to disk before changing sleep, undo with the lid closed, and treat a missing or conflicting power reading as unknown — follows the public behavior of [Insomnia](https://github.com/krishhgg/Insomnia) (MIT). The Restash implementation is original, and Restash stays AGPL-3.0-or-later. Awake is the timed sleep session only. Brightness, audio, Low Power Mode, a private screen lock, and freezing other apps are outside this feature.
+
+## Memory
+
+**Memory** sits beside the stash. The control at the bottom of the menu says **Memory** on the stash and **Stash** on Memory. The large number is free memory, the same figure Activity Monitor calls free. Under it, Restash splits that Mac into app, compressed, wired, and cache, and lists the apps that are using memory.
+
+**Recycle** deletes rebuildable caches — package managers, browser caches, Xcode DerivedData, and the like — even when the app is still open. A file that app still has locked stays. Recycle does not touch the Trash, Mail, documents, the Desktop, cookies, history, or browser profiles.
+
+The shortcut defaults to **⌘R**. The first press opens Restash. The next opens Memory, or press **R** while Restash is already open. The press after that recycles. Hold the shortcut for about half a second to open the menu on Memory and recycle on that press. While that held recycle runs, the free-memory number in the menu bar steps aside for a turning mark, so the menu bar shows that the work is happening. When it finishes, the number comes back. **⌘R** takes over Reload for as long as Restash is running. Change the shortcut in **Settings → Memory**.
+
+After a recycle, a category that moved by at least 32 MB shows a green plus or a red minus. Those marks leave after 10 seconds. While Recycle runs, the big free-memory number on the page steps aside for a short animation. Reduce Motion skips that motion, and the menu bar says **Recycling** instead of turning.
+
+The menu bar can show free memory beside the Restash logo. It is the same number as the Memory page. **Settings → Memory** has **Show free memory**, on by default. Turn it off and the menu bar is the logo only. An Awake countdown stays in that title, and the free-memory number follows it.
+
+Auto-recycle is off until you pick a line in **Settings → Memory**: under 2 GB, 4 GB, or 6 GB of free memory. Restash then recycles when free memory is under that line, including while the menu is closed, and waits 15 minutes before another automatic one.
 
 ## Item types
 

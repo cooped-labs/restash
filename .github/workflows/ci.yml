@@ -21,7 +21,10 @@ jobs:
         run: |
           node --check main.js
           node --check preload.js
-          for f in platform/*.js; do node --check "$f"; done
+          node --check renderer.js
+          for f in platform/*.js awake/*.js; do node --check "$f"; done
+          node --test test/awake.test.js
+          bash -n awake/recover.sh
 
   # Compile the Linux native helper on every push/PR so a missing source or
   # broken extern (the regression class that motivated RES-30) fails the build
