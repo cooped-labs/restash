@@ -12,6 +12,8 @@ const QRCode = require('qrcode');
 const platform = require('./platform');
 const { parseAwakeArgv, queryRunningApp } = require('./awake/cli');
 const { createMemoryPanel } = require('./memory/panel');
+const { formatMenuRam, menuActivityMark } = require('./memory/read');
+const { keyGroupsForAccel, nextHoldAction, chordHeld } = require('./platform/keystate');
 const { createAutoClean, normalizeAutoBytes } = require('./memory/auto');
 const { formatCountdown } = require('./awake/parse');
 
@@ -63,21 +65,87 @@ let memoryPanel = null;
 let awakeQuitBypass = false;
 let awakeBlocker = null;
 
+let awakeChrome = null;
+let menuRamOn = true;
+let menuRamText = '';
+let menuRamTimer = null;
+let menuActivity = false;
+let menuActivityReduce = false;
+let menuActivityFrame = 0;
+let menuActivityTimer = null;
+
+function applyTrayTitle() {
+  if (!tray || process.platform !== 'darwin') return;
+  const status = awakeChrome;
+  let title = ' Restash';
+  let tip = 'Restash';
+  if (status && status.phase === 'active' && status.remainingSec != null) {
+    const label = formatCountdown(status.remainingSec);
+    title = ` ${label}`;
+    tip = `Restash Awake · ${label} left`;
+  } else if (status && status.phase === 'blocked') {
+    tip = 'Restash · Awake needs attention';
+  }
+  if (menuActivity) {
+    title += `  ${menuActivityMark(menuActivityFrame, menuActivityReduce)}`;
+    tip += ' · Recycling';
+  } else if (menuRamOn && menuRamText) {
+    title += `  ${menuRamText}`;
+    tip += ` · ${menuRamText} free`;
+  }
+  tray.setTitle(title);
+  tray.setToolTip(tip);
+}
+
+function setMenuActivity(on, reduce) {
+  if (menuActivityTimer) {
+    clearInterval(menuActivityTimer);
+    menuActivityTimer = null;
+  }
+  menuActivity = !!on;
+  menuActivityReduce = !!reduce;
+  menuActivityFrame = 0;
+  if (menuActivity && !menuActivityReduce && process.platform === 'darwin') {
+    menuActivityTimer = setInterval(() => {
+      menuActivityFrame += 1;
+      applyTrayTitle();
+    }, 180);
+    if (menuActivityTimer.unref) menuActivityTimer.unref();
+  }
+  applyTrayTitle();
+  if (!menuActivity) refreshMenuRam();
+}
+
+async function refreshMenuRam() {
+  if (!memoryPanel || !menuRamOn) return;
+  try {
+    const reading = await memoryPanel.reading();
+    const next = formatMenuRam(reading && reading.breakdown && reading.breakdown.freeBytes);
+    if (!next || next === menuRamText) return;
+    menuRamText = next;
+    applyTrayTitle();
+  } catch { /* keep the last number */ }
+}
+
+function syncMenuRamWatch() {
+  if (menuRamTimer) {
+    clearInterval(menuRamTimer);
+    menuRamTimer = null;
+  }
+  if (!menuRamOn || !memoryPanel) {
+    menuRamText = '';
+    applyTrayTitle();
+    return;
+  }
+  refreshMenuRam();
+  menuRamTimer = setInterval(refreshMenuRam, 5000);
+  if (menuRamTimer.unref) menuRamTimer.unref();
+}
+
 function applyAwakeChrome(status) {
   if (!status) return;
-  if (tray && process.platform === 'darwin') {
-    if (status.phase === 'active' && status.remainingSec != null) {
-      const label = formatCountdown(status.remainingSec);
-      tray.setTitle(` ${label}`);
-      tray.setToolTip(`Restash Awake · ${label} left`);
-    } else if (status.phase === 'blocked') {
-      tray.setTitle(' Restash');
-      tray.setToolTip('Restash · Awake needs attention');
-    } else {
-      tray.setTitle(' Restash');
-      tray.setToolTip('Restash');
-    }
-  }
+  awakeChrome = status;
+  applyTrayTitle();
   const hold = status.phase === 'active' || status.phase === 'starting' || status.phase === 'ending';
   if (hold && awakeBlocker == null) {
     try { awakeBlocker = powerSaveBlocker.start('prevent-app-suspension'); } catch { /* older hosts */ }
@@ -181,6 +249,7 @@ function readSettings() {
     gridSize: null,    // {width,height} — user-resized cursor numpad (null = default)
     clipboardHistoryMax: 3, // Clipboard memory: # of recent copies to auto-capture (0 = Off)
     memoryAutoBytes: 0,
+    memoryMenuRam: true,
   };
   try {
     if (!fs.existsSync(SETTINGS_FILE)) return defaults;
@@ -635,6 +704,7 @@ let currentCleanHotkey = DEFAULT_CLEAN_HOTKEY; // memory clean
 // (at module load), so we wrap them in a thunk that resolves at call time.
 let qrTrigger = null;
 let cleanTrigger = null;
+let recycleHold = null;
 let memoryCleanBusy = false;
 let memoryAuto = null;
 
@@ -1214,13 +1284,16 @@ function createWindow() {
   // between an explicit "open and take focus" (tray click) and a passive cursor
   // summon (hotkey), so the renderer knows whether to auto-focus search.
   win.on('show', () => {
-    win.webContents.send('popover:shown', { activated: showWasActive });
+    const page = openMenuOnMemory ? 'memory' : undefined;
+    openMenuOnMemory = false;
+    win.webContents.send('popover:shown', { activated: showWasActive, page });
   });
 }
 
 // Tracks whether the most recent show() was activating or inactive. Set before
 // each call to win.show() / win.showInactive().
 let showWasActive = true;
+let openMenuOnMemory = false;
 // Suppress the blur-hide handler for this many ms after we hand focus to a
 // native helper (share sheet, etc.). Without this, the helper steals focus
 // and we'd hide our popover right after the user clicked Share.
@@ -1558,6 +1631,8 @@ app.whenReady().then(() => {
       onStatus: applyAwakeChrome,
     });
     memoryPanel = createMemoryPanel();
+    menuRamOn = readSettings().memoryMenuRam !== false;
+    syncMenuRamWatch();
     awakeService.init().then((status) => {
       applyAwakeChrome(status);
       if (!awakeLaunchCommand) return null;
@@ -2364,18 +2439,21 @@ end if`;
       return result;
     } finally {
       memoryCleanBusy = false;
+      refreshMenuRam();
     }
   }
 
-  // Command+C cleans from any app. Settings can move it off Copy.
-  cleanTrigger = () => {
-    if (!win || win.isDestroyed() || !memoryPanel) return;
+  // A tap steps: open Restash, then Memory, then recycle. Holding the shortcut
+  // recycles on this press. The window stays put until that choice is made.
+  function showListForRecycle(memoryPage) {
     const wasVisible = win.isVisible();
-    if (!wasVisible || currentMode !== 'list') {
+    const opened = !wasVisible || currentMode !== 'list';
+    if (opened) {
       if (!wasVisible) captureFrontmostApp().then((pid) => { previousAppPid = pid; });
       setMode('list');
       win.webContents.send('mode:set', 'list');
       if (!wasVisible) {
+        openMenuOnMemory = !!memoryPage;
         positionUnderTray();
         showWasActive = true;
         win.show();
@@ -2387,7 +2465,63 @@ end if`;
         );
       }
     }
-    win.webContents.send('memory:hotkey');
+    return opened;
+  }
+
+  function armRecycleHoldRelease(groups, token) {
+    const untilUp = async () => {
+      if (recycleHold !== token) return;
+      const still = await chordHeld(groups);
+      if (recycleHold !== token) return;
+      if (still === true) {
+        setTimeout(untilUp, 40);
+        return;
+      }
+      recycleHold = null;
+    };
+    setTimeout(untilUp, 40);
+  }
+
+  function watchRecycleHold(accel) {
+    if (recycleHold) return;
+    if (process.platform !== 'darwin') {
+      const opened = showListForRecycle();
+      win.webContents.send('memory:hotkey', { opened });
+      return;
+    }
+    const groups = keyGroupsForAccel(accel);
+    if (!groups) {
+      const opened = showListForRecycle();
+      win.webContents.send('memory:hotkey', { opened });
+      return;
+    }
+    const started = Date.now();
+    const token = {};
+    recycleHold = token;
+    const tick = async () => {
+      if (recycleHold !== token) return;
+      if (!win || win.isDestroyed()) {
+        recycleHold = null;
+        return;
+      }
+      const held = await chordHeld(groups);
+      if (recycleHold !== token) return;
+      const action = nextHoldAction({ elapsed: Date.now() - started, held });
+      if (action === 'wait') {
+        setTimeout(tick, 32);
+        return;
+      }
+      const opened = showListForRecycle(action === 'recycle');
+      if (action === 'recycle') win.webContents.send('memory:hotkey', { hold: true });
+      else win.webContents.send('memory:hotkey', { opened });
+      armRecycleHoldRelease(groups, token);
+    };
+    setTimeout(tick, 32);
+  }
+
+  cleanTrigger = () => {
+    if (!win || win.isDestroyed() || !memoryPanel) return;
+    watchRecycleHold(currentCleanHotkey);
   };
   if (isMac) {
     let cleanAttempt = registerHotkeySlot('clean', settings.cleanHotkey || DEFAULT_CLEAN_HOTKEY);
@@ -2501,6 +2635,19 @@ end if`;
     s.memoryAutoBytes = normalizeAutoBytes(bytes);
     writeSettings(s);
     return { ok: true, memoryAutoBytes: s.memoryAutoBytes };
+  });
+  ipcMain.handle('memory:menu', (_e, on) => {
+    const s = readSettings();
+    s.memoryMenuRam = on !== false;
+    menuRamOn = s.memoryMenuRam;
+    writeSettings(s);
+    syncMenuRamWatch();
+    return { ok: true, memoryMenuRam: s.memoryMenuRam };
+  });
+  ipcMain.handle('memory:activity', (_e, detail) => {
+    const on = !!(detail && detail.on);
+    setMenuActivity(on, !!(detail && detail.reduce));
+    return { ok: true, on };
   });
   ipcMain.handle('memory:quit', async (_e, rowId) => {
     if (!memoryPanel) return { supported: false };

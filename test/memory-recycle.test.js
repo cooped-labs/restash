@@ -10,8 +10,10 @@ const GB = 1024 ** 3;
 test('borrow commits random pages in a throwaway process', () => {
   const src = borrowSource(32 * 1024 * 1024);
   assert.match(src, /randomFillSync/);
+  assert.doesNotMatch(src, /Atomics\.wait/);
   assert.doesNotMatch(src, /memory_pressure/);
   assert.match(src, /33554432/);
+  assert.match(src, /67108864/);
 });
 
 test('recycle commits half again free plus file cache, and stops at three quarters of RAM', () => {

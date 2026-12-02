@@ -122,6 +122,8 @@
     <button class="footer-btn icon-only" data-act="theme" id="themeToggle" title="Toggle dark mode">☾</button>
     <button class="footer-btn icon-only" data-act="settings" title="Settings (⌘,)">⚙</button>
     <button class="footer-btn icon-only" data-act="updates" id="updatesBtn" title="Check for updates">↻</button>
+    <button class="footer-btn icon-only" data-act="star" id="starBtn" title="Support Restash"><span class="star-glyph">★</span><span class="star-count hidden" id="starCount"></span></button>
+    <button class="footer-btn icon-only danger" data-act="quit" title="Quit Restash">⏻</button>
   </footer>
   </div><!-- /.stash-page -->
   </div><!-- /.menu-track -->
@@ -138,10 +140,6 @@
       </svg>
       <span class="brandname">Restash</span>
     </span>
-    <div class="brand-actions">
-      <button type="button" class="footer-btn icon-only" data-act="star" id="starBtn" title="Support Restash"><span class="star-glyph">★</span><span class="star-count hidden" id="starCount"></span></button>
-      <button type="button" class="footer-btn icon-only danger" data-act="quit" title="Quit Restash">⏻</button>
-    </div>
   </div>
 
   <!-- Editor modal -->
@@ -307,12 +305,20 @@
               <button id="cleanHotkeyResetBtn" class="btn ghost" title="Reset to default">↺</button>
             </div>
             <div id="cleanHotkeyStatus" class="hotkey-status hidden"></div>
-            <div class="clip-help">Press ⌘R in any app to recycle. It takes over Reload while Restash is running. Pick another combo here if you want Reload back.</div>
+            <div class="clip-help">The first press opens Restash. The next opens Memory, or press R while Restash is open. The press after that recycles. Hold the shortcut to recycle right away. It takes over Reload while Restash is running.</div>
           </div>
           <div class="field">
             <span>Auto-recycle when free is under</span>
             <div id="memAuto" class="mem-auto-seg" role="group" aria-label="Auto-recycle when free memory is under"></div>
             <div class="clip-help">Restash recycles when free memory stays under this line, then waits 15 minutes. It stays off until you pick a line.</div>
+          </div>
+          <div class="field">
+            <span>Menu bar</span>
+            <button type="button" id="memMenuToggle" class="mem-menu-toggle" aria-pressed="true">
+              <span class="mem-menu-label">Show free memory</span>
+              <span class="mem-menu-switch" aria-hidden="true"></span>
+            </button>
+            <div class="clip-help">Shows the free memory from this page beside the Restash logo. Turn it off to leave the menu bar as the logo only.</div>
           </div>
         </div>
       </div>

@@ -7,7 +7,7 @@
     "start": "electron .",
     "brand": "node scripts/build-brand-assets.js",
     "lint:noinstall": "node scripts/lint-no-banned-tools.js",
-    "test": "node --test test/awake.test.js test/memory-read.test.js test/memory-disk.test.js test/memory-panel.test.js test/memory-recycle.test.js test/memory-auto.test.js",
+    "test": "node --test test/awake.test.js test/memory-read.test.js test/memory-disk.test.js test/memory-panel.test.js test/memory-recycle.test.js test/memory-auto.test.js test/keystate.test.js",
     "typecheck": "node scripts/lint-no-banned-tools.js && node --check main.js && node --check preload.js && node --check renderer.js",
     "pack": "electron-builder --mac --dir",
     "dist": "electron-builder --mac",

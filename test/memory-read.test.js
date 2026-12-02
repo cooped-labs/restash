@@ -2,7 +2,19 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { classify, parseVmStat, bundleRoot, parsePs, buildRows, interactableRoots } = require('../memory/read');
+const { classify, parseVmStat, bundleRoot, parsePs, buildRows, interactableRoots, formatMenuRam, menuActivityMark } = require('../memory/read');
+
+test('menu bar memory uses the same free-memory wording as the page', () => {
+  assert.equal(formatMenuRam(Math.round(7.6 * 1024 ** 3)), '7.6 GB');
+  assert.equal(formatMenuRam(12 * 1024 ** 3), '12 GB');
+  assert.equal(formatMenuRam(840 * 1024 ** 2), '840 MB');
+  assert.equal(formatMenuRam(0), '1 MB');
+  assert.equal(formatMenuRam(null), '');
+  assert.equal(menuActivityMark(0, false), '◐');
+  assert.equal(menuActivityMark(1, false), '◓');
+  assert.equal(menuActivityMark(4, false), '◐');
+  assert.equal(menuActivityMark(2, true), 'Recycling');
+});
 
 test('available memory is free + inactive + speculative pages', () => {
   const text = [

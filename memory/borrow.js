@@ -5,6 +5,8 @@
 // shared zero page, so each chunk is filled with random bytes. macOS then
 // has to supply physical pages it cannot squeeze away.
 // The process is not the Restash app. A 14s guard kills it if it sticks.
+// The fill runs at normal priority, in 64 MB chunks, with no pauses.
+// Slowing it down kept the menu smoother and left the recycle unfinished.
 
 const { spawn } = require('node:child_process');
 
@@ -20,11 +22,11 @@ function borrowSource(bytes) {
     `const held = [];`,
     `let left = bytes;`,
     `while (left > 0) {`,
-    `  const n = Math.min(chunk, left);`,
-    `  const buf = Buffer.allocUnsafe(n);`,
+    `  const size = Math.min(chunk, left);`,
+    `  const buf = Buffer.allocUnsafe(size);`,
     `  require('node:crypto').randomFillSync(buf);`,
     `  held.push(buf);`,
-    `  left -= n;`,
+    `  left -= size;`,
     `}`,
     `held.length = 0;`,
   ].join('\n');
@@ -41,7 +43,7 @@ function borrowCache(bytes, {
     let child;
     let guard;
     try {
-      child = spawnImpl('/usr/bin/nice', ['-n', '12', execPath, '-e', borrowSource(n)], {
+      child = spawnImpl(execPath, ['-e', borrowSource(n)], {
         env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
         stdio: 'ignore',
         detached: true,

@@ -395,6 +395,7 @@ const state = {
   hotkey: 'Control+Command+S',
   cleanHotkey: 'Command+R',
   memoryAutoBytes: 0,
+  memoryMenuRam: true,
   mode: 'list', // 'list' (tray dropdown) | 'grid' (cursor numpad)
   // One shared active-stash index — the menu dropdown and the cursor numpad
   // are two views of the SAME stash, so selecting a stash in one carries to
@@ -3177,6 +3178,7 @@ function openSettings(tab) {
   hideQRHotkeyStatus();
   hideCleanHotkeyStatus();
   paintAuto(state.memoryAutoBytes);
+  paintMenuRam(state.memoryMenuRam);
   renderSizePresets('list');
   renderSizePresets('grid');
   renderClipHistorySeg();
@@ -3394,7 +3396,7 @@ async function commitRecordedCleanHotkey(accel) {
   if (result.ok) {
     state.cleanHotkey = result.hotkey;
     setCleanHotkeyDisplay(state.cleanHotkey);
-    showCleanHotkeyStatus('ok', `Saved. Press ${prettyHotkey(state.cleanHotkey)} anywhere to recycle.`);
+    showCleanHotkeyStatus('ok', `Saved. A tap steps through Restash and Memory. Hold it to recycle.`);
     cleanRecording = false;
     cleanRecordedAccel = null;
     const btn = $('cleanHotkeyRecordBtn');
@@ -3470,11 +3472,6 @@ function wire() {
     if (act === 'theme') return toggleTheme();
     if (act === 'settings') return openSettings();
     if (act === 'updates') return handleUpdatesCheck();
-  });
-
-  // Star and quit stay on the brand bar, which is visible on Stash and Memory.
-  $('brandbar')?.addEventListener('click', (e) => {
-    const act = e.target.closest('[data-act]')?.dataset.act;
     if (act === 'star') return openStarCard();
     if (act === 'quit') return window.restash.quit();
   });
@@ -3540,9 +3537,8 @@ function wire() {
   for (const btn of document.querySelectorAll('[data-settings-tab]')) {
     btn.addEventListener('click', () => showSettingsTab(btn.dataset.settingsTab));
   }
-  window.restash.onMemoryHotkey?.(() => {
-    if (document.body.classList.contains('mode-list')) showMenuPage('memory', true);
-    cleanMemory();
+  window.restash.onMemoryHotkey?.((detail) => {
+    stepRecycleHotkey(!!(detail && detail.opened), !!(detail && detail.hold));
   });
   window.restash.onMemoryAuto?.((result) => {
     if (menuPage === 'memory' && !memoryClearing) {
@@ -3648,14 +3644,18 @@ function wire() {
 
     if (editorOpen || qrOpen || settingsOpen || awakeOpen || updateOpen || starOpen) return;
 
-    if (eventMatchesAccel(e, state.cleanHotkey)) {
-      const typing = e.target && e.target.closest && e.target.closest('input, textarea, [contenteditable="true"]');
-      if (!typing) {
-        e.preventDefault();
-        if (document.body.classList.contains('mode-list')) showMenuPage('memory', true);
-        cleanMemory();
-        return;
-      }
+    const typing = e.target && e.target.closest && e.target.closest('input, textarea, [contenteditable="true"]');
+    if (!typing && eventMatchesAccel(e, state.cleanHotkey)) {
+      e.preventDefault();
+      noteLocalRecycleKey(true);
+      return;
+    }
+    // R opens Memory while Restash is already open. The shortcut's third press recycles.
+    if (!typing && e.key === 'r' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey
+        && document.body.classList.contains('mode-list') && menuPage !== 'memory') {
+      e.preventDefault();
+      showMenuPage('memory', true);
+      return;
     }
     if (e.metaKey && e.key === ',') {
       e.preventDefault();
@@ -3743,7 +3743,7 @@ function wire() {
   });
 
   // Each time the popover appears, reset state and focus the search box.
-  window.restash.onPopoverShown(() => {
+  window.restash.onPopoverShown((detail) => {
     // Always summon to a clean state. If a modal (Settings / Editor / QR) was
     // left open when the popover last auto-hid on blur, it would otherwise
     // still be on top — making the hotkey look like it "opens Settings".
@@ -3762,8 +3762,7 @@ function wire() {
     state.gridPageIdx = 0;
     refreshAccessUI();
     render();
-    showMenuPage('stash', false);
-    focusSearch();
+    openSummonedMenu(detail);
   });
 
   // Apply the initial mode so the correct UI shell is shown before any
@@ -3782,6 +3781,7 @@ let memorySampleGen = 0;
 let memoryHot = null;
 let memorySnapshot = null;
 let memoryShift = null;
+let memoryShiftGen = 0;
 
 const MEM_LAP_MS = 5200;
 const MEM_AUTO = [
@@ -3790,6 +3790,12 @@ const MEM_AUTO = [
   { bytes: 4 * 1024 ** 3, label: '4 GB' },
   { bytes: 6 * 1024 ** 3, label: '6 GB' },
 ];
+
+function paintMenuRam(on) {
+  const btn = $('memMenuToggle');
+  if (!btn) return;
+  btn.setAttribute('aria-pressed', on !== false ? 'true' : 'false');
+}
 
 function paintAuto(bytes) {
   const root = $('memAuto');
@@ -3856,6 +3862,7 @@ function formatMem(bytes) {
 }
 
 const MEM_SHIFT_FLOOR = 32 * 1024 * 1024;
+const MEM_SHIFT_HOLD_MS = 10000;
 
 function breakdownShift(before, after) {
   if (!before || !after) return null;
@@ -3874,6 +3881,104 @@ function breakdownShift(before, after) {
 function formatShift(bytes) {
   if (!Number.isInteger(bytes) || bytes === 0) return '';
   return `${bytes > 0 ? '+' : '−'}${formatMem(Math.abs(bytes))}`;
+}
+
+// The plus and minus marks show where the last recycle moved RAM, then leave.
+function holdMemoryShift(shift) {
+  memoryShift = shift && Object.keys(shift).length ? shift : null;
+  const gen = ++memoryShiftGen;
+  if (!memoryShift) return;
+  setTimeout(() => {
+    if (gen !== memoryShiftGen || memoryClearing) return;
+    memoryShift = null;
+    if (memorySnapshot) paintMemory(memorySnapshot);
+  }, MEM_SHIFT_HOLD_MS);
+}
+
+let recycleStepAt = 0;
+let localRecycleDown = false;
+let localRecycleTimer = 0;
+const RECYCLE_HOLD_MS = 420;
+
+// The menu's own key events are a fallback for when the global shortcut is
+// not registered. A tap steps. Holding recycles. A message from the main
+// process wins, so one press is not counted twice.
+function noteLocalRecycleKey(down) {
+  if (!down) return;
+  if (localRecycleDown) return;
+  localRecycleDown = true;
+  localRecycleTimer = setTimeout(() => {
+    localRecycleTimer = 0;
+    localRecycleDown = false;
+    if (Date.now() - recycleStepAt < 280) return;
+    stepRecycleHotkey(false, true);
+  }, RECYCLE_HOLD_MS);
+}
+
+function finishLocalRecycleKey() {
+  if (!localRecycleDown && !localRecycleTimer) return;
+  const pending = localRecycleTimer;
+  localRecycleDown = false;
+  localRecycleTimer = 0;
+  if (pending) clearTimeout(pending);
+  if (!pending) return;
+  setTimeout(() => {
+    if (Date.now() - recycleStepAt < 280) return;
+    stepRecycleHotkey(false, false);
+  }, 60);
+}
+
+document.addEventListener('keyup', (e) => {
+  if (!localRecycleDown) return;
+  const key = e.key;
+  const modifier = key === 'Meta' || key === 'Control' || key === 'Alt' || key === 'Shift';
+  if (modifier || key.length === 1) finishLocalRecycleKey();
+});
+
+// First press opens Restash. The next opens Memory. The one after that recycles.
+// Holding the shortcut recycles without waiting for the later presses.
+function stepRecycleHotkey(opened, hold) {
+  if (localRecycleTimer) {
+    clearTimeout(localRecycleTimer);
+    localRecycleTimer = 0;
+  }
+  localRecycleDown = false;
+  const now = Date.now();
+  if (!hold && now - recycleStepAt < 280) return;
+  recycleStepAt = now;
+  const blocked = ['editorBackdrop', 'qrBackdrop', 'settingsBackdrop', 'awakeBackdrop', 'updateBackdrop', 'starBackdrop']
+    .some((id) => {
+      const el = $(id);
+      return el && !el.classList.contains('hidden');
+    });
+  if (blocked) return;
+  if (hold) {
+    document.body.classList.add('mode-list');
+    document.body.classList.remove('mode-grid', 'mode-qr');
+    showMenuPage('memory', false);
+    cleanMemory(true);
+    return;
+  }
+  if (opened || !document.body.classList.contains('mode-list')) {
+    showMenuPage('stash', false);
+    return;
+  }
+  if (menuPage !== 'memory') {
+    showMenuPage('memory', true);
+    return;
+  }
+  cleanMemory();
+}
+
+// A held recycle opens the menu on Memory. A later show event must not
+// send that opening back to the stash while the recycle is on screen.
+function openSummonedMenu(detail) {
+  if ((detail && detail.page === 'memory') || memoryClearing) {
+    showMenuPage('memory', false);
+    return;
+  }
+  showMenuPage('stash', false);
+  focusSearch();
 }
 
 function showMenuPage(page, animate) {
@@ -4211,11 +4316,12 @@ async function runMemoryAction(kind, row) {
   }
 }
 
-async function cleanMemory() {
+async function cleanMemory(fromHold) {
   if (memoryActing || memoryClearing) return;
   if (!window.restash || !window.restash.memoryStatus) return;
+  const showActivity = !!fromHold;
   memoryClearing = true;
-  memoryShift = null;
+  holdMemoryShift(null);
   const beforeBreak = memorySnapshot && memorySnapshot.breakdown;
   const gen = ++memorySampleGen;
   memoryResult('Recycling…');
@@ -4226,6 +4332,7 @@ async function cleanMemory() {
     btn.setAttribute('aria-busy', 'true');
   }
   const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (showActivity) window.restash.memoryActivity?.(true, reduce)?.catch(() => {});
   if (!reduce) {
     const pager = $('menuPager');
     if (pager) pager.scrollTop = 0;
@@ -4261,11 +4368,12 @@ async function cleanMemory() {
     }
     if (gen === memorySampleGen) {
       memorySnapshot = status;
-      memoryShift = breakdownShift(beforeBreak, status && status.breakdown);
+      holdMemoryShift(breakdownShift(beforeBreak, status && status.breakdown));
       paintMemory(status);
       memoryResult((disk && disk.message) || 'Recycle did not finish.');
     }
   } finally {
+    if (showActivity) window.restash.memoryActivity?.(false)?.catch(() => {});
     page?.classList.remove('is-clearing');
     memoryClearing = false;
     if (btn) {
@@ -4372,6 +4480,18 @@ function wireMenuPager() {
   });
   $('memSettings')?.addEventListener('click', () => openSettings('memory'));
   buildAuto();
+  $('memMenuToggle')?.addEventListener('click', async () => {
+    const btn = $('memMenuToggle');
+    if (!btn || !window.restash.memoryMenu) return;
+    const next = btn.getAttribute('aria-pressed') !== 'true';
+    try {
+      const result = await window.restash.memoryMenu(next);
+      if (result && result.ok) {
+        state.memoryMenuRam = result.memoryMenuRam !== false;
+        paintMenuRam(state.memoryMenuRam);
+      }
+    } catch { /* the switch stays where it was */ }
+  });
   $('memAuto')?.addEventListener('click', async (e) => {
     const btn = e.target.closest('button[data-bytes]');
     if (!btn || !window.restash.memoryAuto) return;
@@ -4848,8 +4968,10 @@ function wireAwake() {
     state.qrHotkey = s.currentQRHotkey || s.qrHotkey || state.qrHotkey || 'Command+Shift+F';
     state.cleanHotkey = s.currentCleanHotkey || s.cleanHotkey || state.cleanHotkey;
     state.memoryAutoBytes = Number.isInteger(s.memoryAutoBytes) ? s.memoryAutoBytes : 0;
+    state.memoryMenuRam = s.memoryMenuRam !== false;
     setCleanHotkeyDisplay(state.cleanHotkey);
     paintAuto(state.memoryAutoBytes);
+    paintMenuRam(state.memoryMenuRam);
     state.menuSize    = s.menuSize || null;
     state.gridSize    = s.gridSize || null;
     state.clipHistoryMax = (typeof s.clipboardHistoryMax === 'number') ? s.clipboardHistoryMax : 3;

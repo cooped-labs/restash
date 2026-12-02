@@ -5,6 +5,23 @@
 const GiB = 1024 ** 3;
 const MiB = 1024 ** 2;
 
+function formatMenuRam(bytes) {
+  if (!Number.isInteger(bytes) || bytes < 0) return '';
+  const gb = bytes / GiB;
+  if (gb >= 10) return `${gb.toFixed(0)} GB`;
+  if (gb >= 1) return `${gb.toFixed(1)} GB`;
+  return `${Math.max(1, Math.round(bytes / MiB))} MB`;
+}
+
+// One column wide, so the menu bar icon beside it does not shift other items.
+const MENU_ACTIVITY = ['◐', '◓', '◑', '◒'];
+
+function menuActivityMark(frame, reduce) {
+  if (reduce) return 'Recycling';
+  const index = Math.abs(Math.trunc(Number(frame)) || 0) % MENU_ACTIVITY.length;
+  return MENU_ACTIVITY[index];
+}
+
 function floors(physicalBytes) {
   const physical = Number(physicalBytes);
   if (!Number.isInteger(physical) || physical <= 0) {
@@ -169,6 +186,8 @@ function buildRows(processes, { uid, selfPath, limit = Infinity } = {}) {
 }
 
 module.exports = {
+  formatMenuRam,
+  menuActivityMark,
   floors,
   classify,
   parseVmStat,

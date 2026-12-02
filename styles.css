@@ -562,6 +562,7 @@ kbd {
   color: var(--fg-muted);
 }
 .brand-mark {
+  grid-column: 2;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -570,17 +571,6 @@ kbd {
 }
 .brandbar .brand-icon,
 .brandbar .brandname { opacity: 0.75; }
-.brand-actions {
-  justify-self: end;
-  display: flex;
-  align-items: center;
-  gap: 0;
-}
-body.mode-grid .brand-actions,
-body.mode-qr .brand-actions {
-  visibility: hidden;
-  pointer-events: none;
-}
 .brand-icon {
   width: 16px;
   height: 16px;
@@ -1256,7 +1246,7 @@ body.theme-dark .awake-tip { box-shadow: 0 8px 18px rgba(0, 0, 0, 0.28); }
 /* ===================== Support Restash card ===================== */
 /* The ★ footer button can grow an inline count: "★ 1.2k". */
 .footer-btn[data-act="star"] {
-  display: inline-flex; align-items: center; gap: 4px;
+  display: inline-flex; align-items: center; gap: 3px;
 }
 .footer-btn[data-act="star"] .star-glyph { line-height: 1; }
 .footer-btn[data-act="star"] .star-count {
@@ -2529,8 +2519,8 @@ body.theme-dark .file-zone-picked .file-row.error .thumb {
   display: flex;
   align-items: center;
   flex-wrap: nowrap;
-  gap: 4px;
-  padding: 6px 8px;
+  gap: 2px;
+  padding: 6px 6px;
   border-top: 1px solid var(--divider);
   background: var(--bg-elev);
 }
@@ -2584,7 +2574,7 @@ body.theme-dark .file-zone-picked .file-row.error .thumb {
 .footer-btn:hover { background: var(--hover); }
 .footer-btn:active { background: var(--bg-elev-2); }
 .footer-btn.icon-only {
-  padding: 4px 7px;
+  padding: 4px 5px;
   font-size: 13px;
   color: var(--fg-dim);
 }
@@ -3150,6 +3140,51 @@ body.mode-qr .stash-page { flex-basis: 100%; width: 100%; }
   outline: 1px solid var(--divider);
   outline-offset: 1px;
 }
+.mem-menu-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 2px;
+  padding: 8px 10px;
+  border: 1px solid var(--divider);
+  border-radius: 8px;
+  background: var(--bg-elev);
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+}
+.mem-menu-toggle:hover { background: var(--bg-elev-2); }
+.mem-menu-switch {
+  width: 32px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--bg-elev-2);
+  border: 1px solid var(--divider);
+  position: relative;
+  flex: 0 0 auto;
+}
+.mem-menu-switch::after {
+  content: '';
+  position: absolute;
+  top: 1px;
+  left: 1px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--fg-dim);
+}
+.mem-menu-toggle[aria-pressed="true"] .mem-menu-switch {
+  background: var(--tint);
+  border-color: transparent;
+}
+.mem-menu-toggle[aria-pressed="true"] .mem-menu-switch::after {
+  transform: translateX(14px);
+  background: var(--tint-fg);
+}
 .mem-result {
   min-height: 18px;
   padding: 6px 16px 0;
@@ -3315,7 +3350,17 @@ body.theme-dark .mem-kind-delta.is-down { color: #ff3b30; }
   z-index: 2;
   pointer-events: none;
 }
-.mem-page.is-clearing .mem-crew { display: block; }
+.mem-page.is-clearing .mem-crew {
+  display: block;
+  contain: layout paint;
+}
+.mem-page.is-clearing .mem-runner,
+.mem-page.is-clearing .mem-haul,
+.mem-page.is-clearing .mem-lines,
+.mem-page.is-clearing .mem-crew-clawd,
+.mem-page.is-clearing .mem-crew-grok {
+  will-change: transform, opacity;
+}
 .mem-runner {
   position: absolute;
   top: 50%;

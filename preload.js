@@ -20,7 +20,7 @@ contextBridge.exposeInMainWorld('restash', {
   revealFile: (storedPath) => ipcRenderer.invoke('file:reveal', storedPath),
   // Copy a by-reference (video/oversized) recent to ~/Downloads on demand.
   saveFileCopy: (p) => ipcRenderer.invoke('file:saveCopy', p),
-  onPopoverShown: (cb) => ipcRenderer.on('popover:shown', cb),
+  onPopoverShown: (cb) => ipcRenderer.on('popover:shown', (_e, detail) => cb(detail || {})),
 
   // Environment kind: capture the current workspace + open a whole env.
   listApps: () => ipcRenderer.invoke('apps:list'),
@@ -102,9 +102,11 @@ contextBridge.exposeInMainWorld('restash', {
   memoryStatus: () => ipcRenderer.invoke('memory:status'),
   memoryClean: () => ipcRenderer.invoke('memory:clean'),
   memoryAuto: (bytes) => ipcRenderer.invoke('memory:auto', bytes),
+  memoryMenu: (on) => ipcRenderer.invoke('memory:menu', !!on),
+  memoryActivity: (on, reduce) => ipcRenderer.invoke('memory:activity', { on: !!on, reduce: !!reduce }),
   memoryQuit: (rowId) => ipcRenderer.invoke('memory:quit', rowId),
   memoryForceQuit: (rowId) => ipcRenderer.invoke('memory:force-quit', rowId),
-  onMemoryHotkey: (cb) => ipcRenderer.on('memory:hotkey', () => cb()),
+  onMemoryHotkey: (cb) => ipcRenderer.on('memory:hotkey', (_e, detail) => cb(detail)),
   onMemoryAuto: (cb) => ipcRenderer.on('memory:auto-result', (_e, result) => cb(result)),
   setCleanHotkey: (accel) => ipcRenderer.invoke('cleanHotkey:set', accel),
   resetCleanHotkey: () => ipcRenderer.invoke('cleanHotkey:reset'),
