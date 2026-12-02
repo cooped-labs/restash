@@ -889,6 +889,7 @@ async function installMacDmg(dmgPath) {
     const appSrc = path.join(mount, 'Restash.app');
     if (!fs.existsSync(appSrc)) throw new Error('Restash.app was not in the disk image');
     await runFile('/usr/bin/ditto', [appSrc, '/Applications/Restash.app']);
+    try { await runFile('/usr/bin/xattr', ['-dr', 'com.apple.quarantine', '/Applications/Restash.app']); } catch {}
   } finally {
     if (attached) {
       try { await runFile('/usr/bin/hdiutil', ['detach', mount]); } catch {}
