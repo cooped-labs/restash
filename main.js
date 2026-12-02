@@ -813,6 +813,90 @@ function fetchLatestRelease() {
   });
 }
 
+function pickReleaseAsset(rel) {
+  const assets = Array.isArray(rel && rel.assets) ? rel.assets : [];
+  const patterns = process.platform === 'darwin'
+    ? [/arm64\.dmg$/i, /\.dmg$/i]
+    : process.platform === 'win32'
+      ? [/\.exe$/i]
+      : [/\.AppImage$/i, /\.deb$/i];
+  for (const pattern of patterns) {
+    const hit = assets.find((asset) => asset && pattern.test(asset.name || '') && asset.browser_download_url);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function downloadToFile(url, dest, onProgress) {
+  return new Promise((resolve, reject) => {
+    const file = fs.createWriteStream(dest);
+    const fail = (err) => {
+      file.close(() => {
+        try { fs.rmSync(dest, { force: true }); } catch {}
+        reject(err);
+      });
+    };
+    const request = (next, hops) => {
+      if (hops > 5) { fail(new Error('too many redirects')); return; }
+      const req = https.get(next, {
+        headers: { 'User-Agent': 'Restash', Accept: 'application/octet-stream' },
+      }, (res) => {
+        const location = res.headers.location;
+        if (res.statusCode >= 300 && res.statusCode < 400 && location) {
+          res.resume();
+          request(location, hops + 1);
+          return;
+        }
+        if (res.statusCode !== 200) {
+          res.resume();
+          fail(new Error(`download status ${res.statusCode}`));
+          return;
+        }
+        const total = Number(res.headers['content-length']) || 0;
+        let received = 0;
+        res.on('data', (chunk) => {
+          received += chunk.length;
+          if (typeof onProgress === 'function') onProgress(received, total);
+        });
+        res.on('error', fail);
+        res.pipe(file);
+        file.on('finish', () => file.close(() => resolve()));
+      });
+      req.on('error', fail);
+      req.setTimeout(120000, () => req.destroy(new Error('timeout')));
+    };
+    file.on('error', fail);
+    request(url, 0);
+  });
+}
+
+function runFile(cmd, args) {
+  return new Promise((resolve, reject) => {
+    execFile(cmd, args, { timeout: 180000 }, (err, stdout, stderr) => {
+      if (err) reject(err);
+      else resolve(`${stdout || ''}${stderr || ''}`);
+    });
+  });
+}
+
+async function installMacDmg(dmgPath) {
+  const mount = path.join(os.tmpdir(), `restash-update-${Date.now()}`);
+  fs.mkdirSync(mount, { recursive: true });
+  let attached = false;
+  try {
+    await runFile('/usr/bin/hdiutil', ['attach', '-nobrowse', '-readonly', '-mountpoint', mount, dmgPath]);
+    attached = true;
+    const appSrc = path.join(mount, 'Restash.app');
+    if (!fs.existsSync(appSrc)) throw new Error('Restash.app was not in the disk image');
+    await runFile('/usr/bin/ditto', [appSrc, '/Applications/Restash.app']);
+  } finally {
+    if (attached) {
+      try { await runFile('/usr/bin/hdiutil', ['detach', mount]); } catch {}
+    }
+    try { fs.rmSync(mount, { recursive: true, force: true }); } catch {}
+  }
+}
+
 async function checkForUpdates(force) {
   const current = app.getVersion();
 
@@ -833,6 +917,8 @@ async function checkForUpdates(force) {
     const url = rel.html_url || RELEASES_URL;
 
     const isNewer = latest && compareSemver(latest, current) > 0;
+    const asset = pickReleaseAsset(rel);
+    const downloadUrl = asset && asset.browser_download_url ? asset.browser_download_url : '';
     const result = {
       ok: true,
       status: isNewer ? 'available' : 'up-to-date',
@@ -840,6 +926,7 @@ async function checkForUpdates(force) {
       latest: latest || current,
       notes,
       url,
+      downloadUrl,
       releasesUrl: RELEASES_URL,
     };
     _updateCache = { at: Date.now(), result };
@@ -1650,7 +1737,17 @@ app.whenReady().then(() => {
   // No-tray fallback (e.g. GNOME without AppIndicator): never tell the user to
   // install an extension. Instead the global-hotkey numpad is the primary
   // surface, and the same actions are always reachable from the app menu.
-  if (!isMac) {
+  if (isMac) {
+    // The default View menu binds Command+R to Reload. Recycle uses that
+    // shortcut, so the mac menu keeps edit and window and leaves R alone.
+    try {
+      Menu.setApplicationMenu(Menu.buildFromTemplate([
+        { role: 'appMenu' },
+        { role: 'editMenu' },
+        { role: 'windowMenu' },
+      ]));
+    } catch {}
+  } else if (!isMac) {
     const appMenu = Menu.buildFromTemplate([
       {
         label: 'Restash',
@@ -2857,6 +2954,30 @@ end if`;
   // --- Menu-bar dropdown actions ---
   ipcMain.handle('app:check-updates', async (_evt, opts) => {
     return checkForUpdates(opts && opts.force);
+  });
+
+  ipcMain.handle('app:install-update', async (_evt, downloadUrl) => {
+    const url = String(downloadUrl || '');
+    const allowed = /^https:\/\/github\.com\/cooped-labs\/restash\/releases\/download\/[^\s]+\.dmg$/i.test(url);
+    if (process.platform !== 'darwin' || !allowed) return { ok: false, reason: 'unsupported' };
+    const dest = path.join(os.tmpdir(), 'Restash-update.dmg');
+    try {
+      await downloadToFile(url, dest, (received, total) => {
+        if (win && !win.isDestroyed()) win.webContents.send('update:progress', { received, total });
+      });
+      await installMacDmg(dest);
+      app.relaunch();
+      app.quit();
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, reason: (err && err.message) || 'install failed' };
+    }
+  });
+
+  ipcMain.handle('app:relaunch', () => {
+    app.relaunch();
+    app.quit();
+    return { ok: true };
   });
 
   // Live GitHub star count for the immersive "Support Restash" card. Never

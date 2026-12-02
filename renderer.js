@@ -732,6 +732,7 @@ async function handleUpdatesCheck() {
 const updateBackdrop = $('updateBackdrop');
 // The release URL the card's buttons open — set when the card is shown.
 let _updateReleaseUrl = 'https://github.com/cooped-labs/restash/releases';
+let _updateDownloadUrl = '';
 
 function setUpdateBadge() {
   $('updatesBtn')?.classList.add('has-update');
@@ -743,6 +744,9 @@ function clearUpdateBadge() {
 function openUpdateCard(r) {
   if (!updateBackdrop) return;
   _updateReleaseUrl = (r && r.url) || 'https://github.com/cooped-labs/restash/releases';
+  _updateDownloadUrl = (r && r.downloadUrl) || '';
+  const getBtn = document.querySelector('[data-update-get]');
+  if (getBtn) getBtn.textContent = _updateDownloadUrl ? 'Install' : 'Get it ▸';
   const ver = $('ucVersion');
   if (ver) ver.textContent = `v${(r && r.latest) || ''}`;
   const notes = $('ucNotes');
@@ -3120,18 +3124,47 @@ document.addEventListener('click', (e) => {
   else if (which === 'star') { e.preventDefault(); closeStarCard(); }
 });
 
-// Update card interactions — both buttons open the release page on GitHub.
+// What's new opens the release page. Install downloads that release and
+// replaces the app in /Applications.
 document.addEventListener('click', (e) => {
-  if (e.target.closest('[data-update-whatsnew]') || e.target.closest('[data-update-get]')) {
+  if (e.target.closest('[data-update-whatsnew]')) {
+    window.restash.openExternal(_updateReleaseUrl);
+    return;
+  }
+  const getBtn = e.target.closest('[data-update-get]');
+  if (!getBtn) return;
+  if (!_updateDownloadUrl) {
     window.restash.openExternal(_updateReleaseUrl);
     closeUpdateCard();
+    return;
   }
+  getBtn.disabled = true;
+  getBtn.textContent = 'Downloading…';
+  window.restash.installUpdate(_updateDownloadUrl).then((result) => {
+    if (result && result.ok) return;
+    getBtn.disabled = false;
+    getBtn.textContent = 'Install';
+    toast('Couldn’t install — opening the download');
+    window.restash.openExternal(_updateDownloadUrl || _updateReleaseUrl);
+  }).catch(() => {
+    getBtn.disabled = false;
+    getBtn.textContent = 'Install';
+    toast('Couldn’t install — opening the download');
+    window.restash.openExternal(_updateDownloadUrl || _updateReleaseUrl);
+  });
 });
 if (updateBackdrop) {
   updateBackdrop.addEventListener('click', (e) => {
     if (e.target === updateBackdrop) closeUpdateCard();
   });
 }
+window.restash.onUpdateProgress?.((progress) => {
+  const getBtn = document.querySelector('[data-update-get]');
+  if (!getBtn) return;
+  const total = Number(progress && progress.total) || 0;
+  const received = Number(progress && progress.received) || 0;
+  if (total > 0) getBtn.textContent = `Downloading ${Math.min(100, Math.round((received / total) * 100))}%`;
+});
 
 // Support card — primary button opens the repo to star; outside-click dismisses.
 document.addEventListener('click', (e) => {
@@ -3421,23 +3454,68 @@ async function resetCleanHotkey() {
   }
 }
 
+let accessNeedsRelaunch = false;
+let accessPoll = 0;
+
+function stopAccessPoll() {
+  if (!accessPoll) return;
+  clearInterval(accessPoll);
+  accessPoll = 0;
+}
+
+function startAccessPoll() {
+  if (accessPoll) return;
+  const started = Date.now();
+  accessPoll = setInterval(() => {
+    if (Date.now() - started > 180000) {
+      stopAccessPoll();
+      return;
+    }
+    refreshAccessUI(false);
+  }, 1200);
+}
+
 async function refreshAccessUI(prompt = false) {
   try {
     accessGranted = await window.restash.checkAccessibility(prompt);
   } catch {
     accessGranted = false;
   }
+  if (accessGranted) {
+    accessNeedsRelaunch = false;
+    stopAccessPoll();
+  }
   const banner = $('accessBanner');
   if (banner) banner.classList.toggle('hidden', accessGranted);
+  const label = banner && banner.querySelector('.access-text');
+  const grantBtn = $('accessGrantBtn');
+  if (accessGranted) {
+    if (label) label.textContent = 'Allow Restash to paste into apps';
+    if (grantBtn) grantBtn.textContent = 'Grant';
+  } else if (accessNeedsRelaunch) {
+    if (label) label.textContent = 'Relaunch Restash to use the permission you granted.';
+    if (grantBtn) grantBtn.textContent = 'Relaunch';
+  } else {
+    if (label) label.textContent = 'Allow Restash to paste into apps';
+    if (grantBtn) grantBtn.textContent = 'Grant';
+  }
 
   const statusText = $('accessStatusText');
   if (statusText) {
-    statusText.textContent = accessGranted ? 'Granted — auto-paste enabled' : 'Not granted — auto-paste is disabled';
+    const waiting = !accessGranted && accessNeedsRelaunch;
+    statusText.textContent = accessGranted
+      ? 'Granted — auto-paste enabled'
+      : waiting
+        ? 'Granted in Settings — relaunch Restash to finish'
+        : 'Not granted — auto-paste is disabled';
     statusText.classList.toggle('granted', accessGranted);
     statusText.classList.toggle('denied', !accessGranted);
   }
   const openBtn = $('accessOpenBtn');
-  if (openBtn) openBtn.classList.toggle('hidden', accessGranted);
+  if (openBtn) {
+    openBtn.classList.toggle('hidden', accessGranted);
+    openBtn.textContent = accessNeedsRelaunch ? 'Relaunch' : 'Open Settings';
+  }
 }
 
 function updateHintBar() {
@@ -3570,12 +3648,31 @@ function wire() {
   });
 
   $('accessGrantBtn').addEventListener('click', async () => {
-    // First click: trigger the macOS prompt by calling check(prompt=true)
+    if (accessNeedsRelaunch) {
+      try { await window.restash.relaunch(); } catch {}
+      return;
+    }
+    // First click: trigger the macOS prompt by calling check(prompt=true).
+    // macOS keeps the old answer for this launch, so the next step is a relaunch.
     await refreshAccessUI(true);
-    if (!accessGranted) await window.restash.openAccessibilitySettings();
+    if (accessGranted) return;
+    await window.restash.openAccessibilitySettings();
+    accessNeedsRelaunch = true;
+    refreshAccessUI(false);
+    startAccessPoll();
   });
   $('accessOpenBtn').addEventListener('click', async () => {
+    if (accessNeedsRelaunch) {
+      try { await window.restash.relaunch(); } catch {}
+      return;
+    }
     await window.restash.openAccessibilitySettings();
+    accessNeedsRelaunch = true;
+    refreshAccessUI(false);
+    startAccessPoll();
+  });
+  window.addEventListener('focus', () => {
+    if (!accessGranted) refreshAccessUI(false);
   });
 
   // kindPicker buttons are generated by renderKindPicker() on editor open;

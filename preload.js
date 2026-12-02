@@ -81,6 +81,9 @@ contextBridge.exposeInMainWorld('restash', {
   onOpenSettings: (cb) => ipcRenderer.on('open:settings', cb),
   onOpenUpdates: (cb) => ipcRenderer.on('open:updates', cb),
   checkUpdates: (opts) => ipcRenderer.invoke('app:check-updates', opts),
+  installUpdate: (url) => ipcRenderer.invoke('app:install-update', url),
+  onUpdateProgress: (cb) => ipcRenderer.on('update:progress', (_e, progress) => cb(progress || {})),
+  relaunch: () => ipcRenderer.invoke('app:relaunch'),
   // Live GitHub star count for the ★ footer button / Support card.
   getStars: () => ipcRenderer.invoke('github:stars'),
   quit: () => ipcRenderer.invoke('app:quit'),

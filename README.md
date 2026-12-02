@@ -23,7 +23,7 @@ whole browser/app *environments* — one hotkey away from any app you're in.
 > ```sh
 > brew install --cask cooped-labs/restash/restash
 > ```
-> Prefer a direct download? Grab **`Restash-1.2.0-arm64.dmg`** from the
+> Prefer a direct download? Grab **`Restash-1.3.0-arm64.dmg`** from the
 > [Releases](https://github.com/cooped-labs/restash/releases) page and drag **Restash** into **Applications**.
 > Building from source? See [Building from source](#building-from-source).
 
@@ -41,7 +41,7 @@ brew install --cask cooped-labs/restash/restash
 
 **Or download the DMG:**
 
-1. Download **`Restash-1.2.0-arm64.dmg`** from the
+1. Download **`Restash-1.3.0-arm64.dmg`** from the
    [Releases](https://github.com/cooped-labs/restash/releases) page.
 2. Open the DMG and drag **Restash** into **Applications**.
 3. Launch **Restash** from Applications.
@@ -159,7 +159,7 @@ git clone https://github.com/cooped-labs/restash.git
 cd restash
 npm install
 npm start          # dev build via Electron (prompts read "Electron", not "Restash")
-npm run dist       # builds Restash.app + Restash-1.2.0-arm64.dmg into dist/
+npm run dist       # builds Restash.app + Restash-1.3.0-arm64.dmg into dist/
 ```
 
 The built app behaves like the release: install it to `/Applications` and every
