@@ -25,6 +25,7 @@ const {
 const { renderSudoers, SUDOERS_PATH } = require('../awake/sudoers');
 const { renderLaunchAgent, sleepInvocation, createDarwinAdapters, adminOsascriptArgs } = require('../awake/darwin');
 const { createAwakeService } = require('../awake/service');
+const { createDisplayHold, displayWanted, isCaffeinate } = require('../awake/display');
 const { readState, readSession, writeState, writeSession } = require('../awake/journal');
 const { parseAwakeArgv, queryRunningApp } = require('../awake/cli');
 
@@ -51,6 +52,7 @@ function makeService(dir, over = {}) {
     readBattery: async () => ({ readable: true, source: 'ac', percent: 80, discharging: false }),
     readLid: async () => ({ clamshell: false, externalDisplay: false }),
     requestSleep: async () => { calls.push(['sleepnow']); return { ok: true }; },
+    holdDisplay: async (on) => { calls.push(['display', on]); return { ok: true, held: !!on }; },
     ...over,
   };
   return { service: createAwakeService(deps), calls, deps };
@@ -176,8 +178,11 @@ test('recovery script passes bash -n and does not SIGKILL', () => {
   assert.equal(check.status, 0, check.stderr);
   const text = fs.readFileSync(script, 'utf8');
   assert.match(text, /disablesleep 0/);
-  assert.doesNotMatch(text, /SIGKILL|kill -9|lowpowermode/);
+  assert.doesNotMatch(text, /SIGKILL|kill -9|lowpowermode|killall|sysadminctl|askForPassword/);
   assert.match(text, /sleepDisabledByUs/);
+  assert.match(text, /display\.pid/);
+  assert.match(text, /caffeinate/);
+  assert.match(text, /kill -TERM/);
 });
 
 test('argv for the agent command', () => {
@@ -239,6 +244,7 @@ test('a bit that reads back off is undone and the session does not start', async
   assert.equal(readState(dir).value.sleepDisabledByUs, false);
   assert.equal(readSession(dir).missing, true);
   assert.deepEqual(calls.filter((call) => call[0] === 'apply'), [['apply', true], ['apply', false]]);
+  assert.deepEqual(calls.filter((call) => call[0] === 'display'), [['display', false]]);
 });
 
 test('sudo refusing before exec rolls the journal back without a second pmset', async () => {
@@ -255,6 +261,7 @@ test('sudo refusing before exec rolls the journal back without a second pmset', 
   assert.match(started.message, /not allowed|password/i);
   assert.equal(readState(dir).value.sleepDisabledByUs, false);
   assert.deepEqual(calls.filter((call) => call[0] === 'apply'), [['apply', true]]);
+  assert.deepEqual(calls.filter((call) => call[0] === 'display'), [['display', false]]);
 });
 
 test('launch resumes a future claim and undoes an expired one', async () => {
@@ -265,6 +272,7 @@ test('launch resumes a future claim and undoes an expired one', async () => {
   await live.service.init();
   assert.equal(live.service.getStatus().phase, 'active');
   assert.equal(live.calls.filter((call) => call[0] === 'apply').length, 0);
+  assert.deepEqual(live.calls.filter((call) => call[0] === 'display'), [['display', true]]);
 
   const expiredDir = tempDir();
   writeState(expiredDir, { version: 1, sleepDisabledByUs: true });
@@ -274,6 +282,7 @@ test('launch resumes a future claim and undoes an expired one', async () => {
   assert.equal(expired.service.getStatus().phase, 'idle');
   assert.equal(readState(expiredDir).value.sleepDisabledByUs, false);
   assert.ok(expired.calls.some((call) => call[0] === 'apply' && call[1] === false));
+  assert.deepEqual(expired.calls.filter((call) => call[0] === 'display'), [['display', false]]);
 });
 
 test('a SleepDisabled bit Restash does not own is left alone', async () => {
@@ -333,6 +342,7 @@ test('extend moves the deadline and does not call pmset', async () => {
   assert.equal(service.getStatus().remainingSec, 4200);
   assert.equal(calls.some((call) => call[0] === 'apply'), false);
   assert.equal(calls.some((call) => call[0] === 'agent'), true);
+  assert.equal(calls.some((call) => call[0] === 'display'), false);
 });
 
 test('an unreadable journal refuses start and quit', async () => {
@@ -410,4 +420,318 @@ test('cli socket round trip', async () => {
     child.stdout.destroy();
     child.stderr.destroy();
   }
+});
+
+test('an active session holds the display and ending releases it', async () => {
+  const dir = tempDir();
+  const { service, calls } = makeService(dir);
+  await service.init();
+  assert.equal(calls.some((call) => call[0] === 'display'), false);
+  const started = await service.startSession(3600);
+  assert.equal(started.ok, true, started.message);
+  assert.equal(service.getStatus().warning, null);
+  assert.deepEqual(calls.filter((call) => call[0] === 'display'), [['display', true]]);
+  calls.length = 0;
+  await service.powerTick();
+  assert.deepEqual(calls.filter((call) => call[0] === 'display'), [['display', true]]);
+  const ended = await service.endSession('user');
+  assert.equal(ended.ok, true, ended.message);
+  assert.deepEqual(calls.filter((call) => call[0] === 'display'), [['display', true], ['display', false]]);
+});
+
+test('a failed undo leaves the display hold in place', async () => {
+  const dir = tempDir();
+  const { service, calls } = makeService(dir, {
+    applySleepDisabled: async (on) => {
+      calls.push(['apply', on]);
+      if (!on) return { ok: false, message: 'pmset failed' };
+      return { ok: true };
+    },
+  });
+  await service.init();
+  const started = await service.startSession(300);
+  assert.equal(started.ok, true, started.message);
+  const ended = await service.endSession('user');
+  assert.equal(ended.ok, false);
+  assert.equal(service.getStatus().phase, 'blocked');
+  assert.deepEqual(calls.filter((call) => call[0] === 'display'), [['display', true]]);
+});
+
+test('a display hold that does not start keeps the sleep session and warns', async () => {
+  const dir = tempDir();
+  const { service } = makeService(dir, {
+    holdDisplay: async () => ({ ok: false, held: false, message: 'busy' }),
+  });
+  await service.init();
+  const started = await service.startSession(300);
+  assert.equal(started.ok, true, started.message);
+  assert.equal(service.getStatus().phase, 'active');
+  assert.match(service.getStatus().warning, /display can still sleep/);
+  assert.equal(readState(dir).value.sleepDisabledByUs, true);
+});
+
+function displayWorld() {
+  const procs = new Map();
+  let next = 5000;
+  return {
+    procs,
+    spawnHold() {
+      const pid = next;
+      next += 1;
+      procs.set(pid, 'caffeinate');
+      return pid;
+    },
+    commandOf(pid) {
+      return procs.get(pid) || '';
+    },
+    alive(pid) {
+      return procs.has(pid) || pid === process.pid;
+    },
+    signal(pid) {
+      procs.delete(pid);
+    },
+  };
+}
+
+function futureSession(dir, now = 1_700_000_000) {
+  writeState(dir, { version: 1, sleepDisabledByUs: true });
+  writeSession(dir, { version: 1, startedAt: now, endsAt: now + 3600, extensions: [] });
+}
+
+test('display hold reuses one caffeinate and will not signal any other pid', async () => {
+  const dir = tempDir();
+  const now = 1_700_000_000;
+  futureSession(dir, now);
+  const world = displayWorld();
+  const hold = createDisplayHold(dir, { ...world, nowSec: () => now });
+  const first = await hold(true);
+  const second = await hold(true);
+  assert.equal(first.ok, true);
+  assert.equal(first.held, true);
+  assert.equal(second.pid, first.pid);
+  assert.equal(world.procs.size, 1);
+
+  fs.writeFileSync(path.join(dir, 'display.pid'), '4242\n', { mode: 0o600 });
+  world.procs.set(4242, 'sleep');
+  const stopped = await hold(false);
+  assert.equal(stopped.ok, true);
+  assert.equal(world.procs.has(4242), true);
+  assert.equal(fs.existsSync(path.join(dir, 'display.pid')), false);
+
+  futureSession(dir, now);
+  world.procs.set(first.pid, 'caffeinate');
+  fs.writeFileSync(path.join(dir, 'display.pid'), `${first.pid}\n`);
+  writeState(dir, { version: 1, sleepDisabledByUs: false });
+  const dropped = await hold(true);
+  assert.equal(dropped.held, false);
+  assert.equal(world.procs.has(first.pid), false);
+});
+
+test('an expired claim keeps a live display hold and does not start another', async () => {
+  const dir = tempDir();
+  const now = 1_700_000_000;
+  writeState(dir, { version: 1, sleepDisabledByUs: true });
+  writeSession(dir, { version: 1, startedAt: now - 120, endsAt: now - 60, extensions: [] });
+  const world = displayWorld();
+  world.procs.set(6001, 'caffeinate');
+  fs.writeFileSync(path.join(dir, 'display.pid'), '6001\n');
+  const hold = createDisplayHold(dir, { ...world, nowSec: () => now });
+  const result = await hold(true);
+  assert.equal(result.held, true);
+  assert.equal(result.pid, 6001);
+  assert.equal(world.procs.size, 1);
+  assert.equal(displayWanted(dir, () => now), 'leave');
+});
+
+test('two display holds share one process, and a cleared claim drops it', async () => {
+  const dir = tempDir();
+  const now = 1_700_000_000;
+  futureSession(dir, now);
+  const world = displayWorld();
+  const hold = createDisplayHold(dir, {
+    ...world,
+    nowSec: () => now,
+    afterSpawn() {
+      writeState(dir, { version: 1, sleepDisabledByUs: false });
+    },
+  });
+  const raced = await hold(true);
+  assert.equal(raced.ok, true);
+  assert.equal(raced.held, false);
+  assert.equal(world.procs.size, 0);
+
+  futureSession(dir, now);
+  const shared = createDisplayHold(dir, { ...world, nowSec: () => now });
+  const [left, right] = await Promise.all([shared(true), shared(true)]);
+  assert.equal(left.held, true);
+  assert.equal(right.held, true);
+  assert.equal(left.pid, right.pid);
+  assert.equal(world.procs.size, 1);
+});
+
+test('a busy fresh display lock is left alone and a stale one is replaced', async () => {
+  const dir = tempDir();
+  const now = 1_700_000_000;
+  futureSession(dir, now);
+  const world = displayWorld();
+  const lock = path.join(dir, 'display.lock');
+  fs.mkdirSync(lock);
+  fs.writeFileSync(path.join(lock, 'pid'), String(process.pid));
+  const busy = await createDisplayHold(dir, { ...world, nowSec: () => now, lockWaitMs: 0 })(true);
+  assert.equal(busy.ok, false);
+  assert.equal(world.procs.size, 0);
+  const past = new Date(Date.now() - 30_000);
+  fs.utimesSync(lock, past, past);
+  const replaced = await createDisplayHold(dir, { ...world, nowSec: () => now, lockWaitMs: 0 })(true);
+  assert.equal(replaced.held, true);
+  assert.equal(world.procs.size, 1);
+});
+
+test('caffeinate command check accepts the real path and a truncated column', () => {
+  assert.equal(isCaffeinate('/usr/bin/caffeinate'), true);
+  assert.equal(isCaffeinate('caffeinate'), true);
+  assert.equal(isCaffeinate('/usr/bin/caffein'), true);
+  assert.equal(isCaffeinate('caffeinate <defunct>'), false);
+  assert.equal(isCaffeinate('sleep'), false);
+  assert.equal(isCaffeinate(''), false);
+});
+
+test('caffeinate -d asserts PreventUserIdleDisplaySleep and the hold releases it', async () => {
+  const dir = tempDir();
+  const now = Math.floor(Date.now() / 1000);
+  futureSession(dir, now);
+  const hold = createDisplayHold(dir, { nowSec: () => now });
+  let pid = null;
+  const reap = () => {
+    if (!pid) return;
+    try { process.kill(pid, 'SIGTERM'); } catch { /* already gone */ }
+    const started = Date.now();
+    while (Date.now() - started < 1500) {
+      try { process.kill(pid, 0); } catch { return; }
+      const state = spawnSync('/bin/ps', ['-p', String(pid), '-o', 'state='], { encoding: 'utf8' }).stdout || '';
+      if (state.includes('Z')) return;
+      spawnSync('/bin/sleep', ['0.05']);
+    }
+    try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+  };
+  try {
+    const started = await hold(true);
+    assert.equal(started.ok, true, started.message);
+    assert.equal(started.held, true);
+    pid = started.pid;
+    let seen = '';
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline) {
+      seen = spawnSync('/usr/bin/pmset', ['-g', 'assertions'], { encoding: 'utf8' }).stdout || '';
+      const line = seen.split('\n').find((item) => item.includes(`pid ${pid}(caffeinate)`));
+      if (line && line.includes('PreventUserIdleDisplaySleep')) break;
+      spawnSync('/bin/sleep', ['0.1']);
+    }
+    const line = seen.split('\n').find((item) => item.includes(`pid ${pid}(caffeinate)`));
+    assert.ok(line && line.includes('PreventUserIdleDisplaySleep'), line || seen);
+    const stopped = await hold(false);
+    assert.equal(stopped.ok, true, stopped.message);
+    assert.equal(fs.existsSync(path.join(dir, 'display.pid')), false);
+    let after = '';
+    const cleared = Date.now() + 2000;
+    while (Date.now() < cleared) {
+      after = spawnSync('/usr/bin/pmset', ['-g', 'assertions'], { encoding: 'utf8' }).stdout || '';
+      if (!after.includes(`pid ${pid}(caffeinate)`)) break;
+      spawnSync('/bin/sleep', ['0.05']);
+    }
+    assert.equal(after.includes(`pid ${pid}(caffeinate)`), false);
+  } finally {
+    reap();
+  }
+});
+
+test('the helper starts one recorded display hold and stops only that process', () => {
+  const dir = tempDir();
+  const source = path.join(dir, 'stub.c');
+  const bin = path.join(dir, 'caffeinate');
+  fs.writeFileSync(source, `#include <unistd.h>
+int main(void) {
+  for (;;) pause();
+  return 0;
+}
+`);
+  const built = spawnSync('cc', ['-o', bin, source], { encoding: 'utf8' });
+  assert.equal(built.status, 0, built.stderr);
+  const now = Math.floor(Date.now() / 1000);
+  fs.writeFileSync(path.join(dir, 'state.json'), '{"version":1,"sleepDisabledByUs":true}');
+  fs.writeFileSync(path.join(dir, 'session.json'), JSON.stringify({
+    version: 1,
+    startedAt: now,
+    endsAt: now + 3600,
+    extensions: [],
+  }));
+  const script = path.join(__dirname, '..', 'awake', 'recover.sh');
+  const runner = path.join(dir, 'run.sh');
+  fs.writeFileSync(runner, `#!/bin/bash
+set -u
+export RESTASH_AWAKE_DIR=${JSON.stringify(dir)}
+export RESTASH_CAFFEINATE=${JSON.stringify(bin)}
+source ${JSON.stringify(script)}
+sleep 120 &
+decoy=$!
+printf '%s\\n' "$decoy" > "$DISPLAY_PID"
+ensure_display
+count1="$(/usr/bin/pgrep -f ${JSON.stringify(bin)} | /usr/bin/wc -l | /usr/bin/tr -d ' ')"
+ensure_display
+count2="$(/usr/bin/pgrep -f ${JSON.stringify(bin)} | /usr/bin/wc -l | /usr/bin/tr -d ' ')"
+printf 'counts %s %s\\n' "$count1" "$count2"
+recorded="$(cat "$DISPLAY_PID")"
+stop_display
+printf '%s\\n' "$decoy" > "$DIR/decoy.pid"
+printf '%s\\n' "$recorded" > "$DIR/recorded.pid"
+if kill -0 "$decoy" 2>/dev/null; then
+  printf 'decoy-alive\\n'
+else
+  printf 'decoy-dead\\n'
+fi
+if kill -0 "$recorded" 2>/dev/null; then
+  printf 'hold-alive\\n'
+else
+  printf 'hold-dead\\n'
+fi
+if [[ -f "$DISPLAY_PID" ]]; then
+  printf 'pid-kept\\n'
+else
+  printf 'pid-cleared\\n'
+fi
+printf '%s' '{"version":1,"sleepDisabledByUs":false}' > "$STATE"
+ensure_display
+count3="$(/usr/bin/pgrep -f ${JSON.stringify(bin)} | /usr/bin/wc -l | /usr/bin/tr -d ' ')"
+printf 'after %s\\n' "$count3"
+kill -TERM "$decoy" 2>/dev/null || true
+`);
+  fs.chmodSync(runner, 0o700);
+  let result;
+  try {
+    result = spawnSync('/bin/bash', [runner], { encoding: 'utf8', timeout: 15000 });
+  } finally {
+    const decoyFile = path.join(dir, 'decoy.pid');
+    const recordedFile = path.join(dir, 'recorded.pid');
+    for (const file of [decoyFile, recordedFile]) {
+      if (!fs.existsSync(file)) continue;
+      for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+        const pid = Number(line);
+        if (!Number.isInteger(pid) || pid <= 1) continue;
+        try { process.kill(pid, 'SIGTERM'); } catch { /* already gone */ }
+      }
+    }
+    const leftover = spawnSync('/usr/bin/pgrep', ['-f', bin], { encoding: 'utf8' });
+    for (const line of String(leftover.stdout || '').split('\n')) {
+      const pid = Number(line);
+      if (!Number.isInteger(pid) || pid <= 1) continue;
+      try { process.kill(pid, 'SIGTERM'); } catch { /* already gone */ }
+    }
+  }
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  const lines = result.stdout.trim().split('\n');
+  assert.ok(lines.includes('decoy-alive'), result.stdout);
+  assert.ok(lines.includes('hold-dead'), result.stdout);
+  assert.ok(lines.includes('pid-cleared'), result.stdout);
+  assert.ok(lines.includes('counts 1 1'), result.stdout);
+  assert.ok(lines.includes('after 0'), result.stdout);
 });

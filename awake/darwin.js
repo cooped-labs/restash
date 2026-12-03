@@ -10,6 +10,7 @@ const { spawn, spawnSync } = require('node:child_process');
 const { createAwakeService } = require('./service');
 const { startServer } = require('./cli');
 const { files } = require('./journal');
+const { createDisplayHold } = require('./display');
 const {
   renderSudoers,
   INSTALL_SH,
@@ -315,6 +316,7 @@ function createProductionService({ dir, bundleScript, onStatus, username, uid, h
     log,
     pmsetRunning: adapters.pmsetRunning,
     ...adapters,
+    holdDisplay: createDisplayHold(dir),
     listen: (handleCommand) => startServer(dir, handleCommand),
   });
 }

@@ -95,11 +95,11 @@ posts `⌘V` — so the paste always lands where you meant it to.
 
 ## Awake
 
-On a MacBook, **Awake** keeps the machine from sleeping with the lid closed for a time you choose, so an agent can finish work you already started. You set the end time. Closing the lid leaves the session running, and opening the lid leaves it running too. At the deadline Restash turns sleep back on. If the lid is closed and no external display is connected, it then asks macOS to sleep.
+On a MacBook, **Awake** keeps the machine from sleeping with the lid closed for a time you choose, so an agent can finish work you already started. You set the end time. Closing the lid leaves the session running, and opening the lid leaves it running too. For that whole time the display stays awake too, so leaving the screen open or closed does not lock the Mac when the display would have gone to sleep. With the lid closed, the built-in panel can stay lit until the session ends. At the deadline Restash turns sleep back on. If the lid is closed and no external display is connected, it then asks macOS to sleep.
 
 In the menu, choose a duration and tap **Keep It Awake**. The first time, macOS asks for your password. The sheet then says the Mac is awake and you can close it, and returns to the list while the countdown keeps running in the menu bar and on the list. End is on that sheet, on the list, and on the Restash tray menu.
 
-Setup asks for your password once. It installs a sudoers rule for exactly two commands: turn system sleep off, and turn it back on (`pmset -a disablesleep`). The rule is for your user, so any program running as you can use those two commands. A launchd helper checks about once a minute. If Restash quits or crashes, the Mac stays awake until the deadline, and the helper turns sleep back on. The battery floor (default 10%, or 0 to leave the deadline in charge) is checked only while Restash is open.
+Setup asks for your password once. It installs a sudoers rule for exactly two commands: turn system sleep off, and turn it back on (`pmset -a disablesleep`). The rule is for your user, so any program running as you can use those two commands. A launchd helper checks about once a minute. If Restash quits or crashes, the Mac stays awake until the deadline, the display stays awake with it, and the helper then turns sleep back on and lets the display sleep again. The battery floor (default 10%, or 0 to leave the deadline in charge) is checked only while Restash is open.
 
 Put the Mac on a hard, ventilated surface. A closed bag can overheat it, and the timer is not a heat guarantee. [Apple’s ventilation note](https://support.apple.com/en-us/102336).
 
@@ -114,7 +114,7 @@ Restash --awake end
 
 A duration is a number of seconds, or a value like `90m`, `2h`, or `1d`. The shortest session is one minute. The longest is 30 days.
 
-The safety shape — write the session to disk before changing sleep, undo with the lid closed, and treat a missing or conflicting power reading as unknown — follows the public behavior of [Insomnia](https://github.com/krishhgg/Insomnia) (MIT). The Restash implementation is original, and Restash stays AGPL-3.0-or-later. Awake is the timed sleep session only. Brightness, audio, Low Power Mode, a private screen lock, and freezing other apps are outside this feature.
+The safety shape — write the session to disk before changing sleep, undo with the lid closed, and treat a missing or conflicting power reading as unknown — follows the public behavior of [Insomnia](https://github.com/krishhgg/Insomnia) (MIT). The Restash implementation is original, and Restash stays AGPL-3.0-or-later. Awake is the timed sleep session, plus the display hold that keeps that session from locking the screen. Brightness, audio, Low Power Mode, and freezing other apps stay outside it. The Lock Screen password delay stays the one you already set.
 
 ## Memory
 
@@ -159,7 +159,7 @@ git clone https://github.com/cooped-labs/restash.git
 cd restash
 npm install
 npm start          # dev build via Electron (prompts read "Electron", not "Restash")
-npm run dist       # builds Restash.app + Restash-1.3.0-arm64.dmg into dist/
+npm run dist       # builds Restash.app + Restash-1.4.0-arm64.dmg into dist/
 ```
 
 The built app behaves like the release: install it to `/Applications` and every

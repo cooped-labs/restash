@@ -6,6 +6,11 @@
 // the launchd helper is loaded. The helper is what turns sleep back on if
 // this process dies. Opening the lid does not end a session.
 //
+// While the session is active, a display hold keeps idle display sleep from
+// locking the screen. The hold is started again if it dies, and it is
+// released when the sleep claim is cleared. A failed hold does not undo the
+// sleep session. The helper keeps the same hold if this process dies.
+//
 // The safety shape follows the public behavior of Insomnia (MIT, krishhgg/Insomnia).
 // This file is original Restash code.
 
@@ -32,6 +37,7 @@ const {
 } = require('./decide');
 
 const SETTLE_MS = 5000;
+const DISPLAY_WARNING = 'The display can still sleep, so the screen can lock before this session ends.';
 
 function createAwakeService(deps) {
   if (!deps || !deps.dir) throw new Error('Awake needs a directory.');
@@ -40,6 +46,9 @@ function createAwakeService(deps) {
   const sleep = deps.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   const log = deps.log || (() => {});
   const settleMs = Number.isInteger(deps.settleMs) ? deps.settleMs : SETTLE_MS;
+  const holdDisplay = typeof deps.holdDisplay === 'function'
+    ? deps.holdDisplay
+    : async () => ({ ok: true, held: true });
   let onStatus = deps.onStatus || (() => {});
 
   let phase = 'idle';
@@ -121,9 +130,35 @@ function createAwakeService(deps) {
     notify();
   }
 
+  async function ensureDisplayHold() {
+    let held;
+    try {
+      held = await holdDisplay(true);
+    } catch (err) {
+      log(`display hold failed: ${err.message}`);
+      held = { ok: false };
+    }
+    if (!held || held.ok === false) {
+      if (!warning || warning === DISPLAY_WARNING) warning = DISPLAY_WARNING;
+      log((held && held.message) || DISPLAY_WARNING);
+      return;
+    }
+    if (warning === DISPLAY_WARNING) warning = null;
+  }
+
+  async function releaseDisplayHold() {
+    try {
+      const stopped = await holdDisplay(false);
+      if (stopped && stopped.ok === false) log(stopped.message || 'The display hold did not stop.');
+    } catch (err) {
+      log(`display hold release failed: ${err.message}`);
+    }
+  }
+
   async function rollbackUnapplied() {
     removeSession(dir);
     writeState(dir, { version: 1, sleepDisabledByUs: false });
+    await releaseDisplayHold();
     phase = 'idle';
     blockMessage = null;
     notify();
@@ -161,10 +196,12 @@ function createAwakeService(deps) {
     if (session && session.unreadable) {
       const parked = quarantine(files(dir).session);
       if (!parked.ok) {
+        await releaseDisplayHold();
         block('An unreadable session file could not be moved aside. Quit is held until it is gone.');
         return { ok: false, allowQuit: false, code: 'session-file', message: blockMessage, line: blockMessage };
       }
     }
+    await releaseDisplayHold();
     phase = 'idle';
     blockMessage = null;
     if (deadlineTimer) clearTimeout(deadlineTimer);
@@ -226,6 +263,7 @@ function createAwakeService(deps) {
             return { ok: false, allowQuit: false, code: 'session-file', message: blockMessage, line: blockMessage };
           }
         }
+        await releaseDisplayHold();
         phase = 'idle';
         blockMessage = null;
         notify();
@@ -257,6 +295,7 @@ function createAwakeService(deps) {
         blockMessage = null;
         warning = null;
         scheduleDeadline();
+        await ensureDisplayHold();
         notify();
         const status = getStatus();
         return {
@@ -367,6 +406,7 @@ function createAwakeService(deps) {
       blockMessage = null;
       warning = null;
       scheduleDeadline();
+      await ensureDisplayHold();
       notify();
       const line = formatLine(getStatus());
       log(line);
@@ -462,6 +502,8 @@ function createAwakeService(deps) {
     return enqueue(async () => {
       if (phase !== 'active') return;
       await reassertInner();
+      if (phase !== 'active') return;
+      await ensureDisplayHold();
       if (phase !== 'active') return;
       const cfg = readConfig(dir);
       let sample = { readable: false };

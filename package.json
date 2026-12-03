@@ -1,6 +1,6 @@
 {
   "name": "restash",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Cross-platform (macOS / Windows / Linux) app for saving and re-pasting items",
   "main": "main.js",
   "scripts": {
